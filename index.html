@@ -390,7 +390,11 @@ function vSet(){const holders=['TP','TH',...S.khos.map(k=>k.id),...S.units.map(u
  <div class="card"><h2>Đơn vị và kho tiếp nhận theo địa bàn</h2><p class="small mut">Đổi kho chỉ áp dụng cho đăng ký mới; đăng ký cũ dùng nút Chuyển kho.</p>
  ${S.units.length?`<table class="stack"><thead><tr><th>Đơn vị</th><th>Kho tiếp nhận</th></tr></thead><tbody>${S.units.map(u=>`<tr><td>${esc(u.name)}</td><td><select data-u="${esc(u.id)}" aria-label="Kho của ${esc(u.name)}">${S.khos.map(k=>`<option value="${k.id}" ${k.id===u.kho?'selected':''}>${esc(k.name)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`:'<p class="mut">Chưa có đơn vị.</p>'}
  <div class="grid" style="margin-top:12px"><div><label for="nu">Thêm đơn vị</label><input id="nu" placeholder="Ví dụ: QTDND Phường Tân An"></div><div><label for="nk">Kho tiếp nhận</label><select id="nk">${S.khos.map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div></div>
- <button class="btn" style="margin-top:10px" id="au">Thêm đơn vị</button></div>
+ <button class="btn" style="margin-top:10px" id="au">Thêm đơn vị</button>
+ <details style="margin-top:16px" id="bulkd"><summary style="cursor:pointer;font-weight:600">Nhập nhiều đơn vị cùng lúc (dán từ Excel)</summary>
+ <p class="small mut">Mỗi dòng một đơn vị: tên đơn vị, rồi số kho (1, 2, 3 hoặc 4). Hai phần cách nhau bằng dấu Tab (khi sao chép 2 cột từ Excel), dấu chấm phẩy hoặc dấu gạch đứng. Ví dụ: <code>QTDND Phường Tân An ; 1</code></p>
+ <textarea id="bulk" rows="8" placeholder="QTDND Phường Tân An ; 1&#10;Chi nhánh TCTD Bình Minh ; 2"></textarea><div id="bp" style="margin-top:10px"></div>
+ <div class="row" style="margin-top:10px"><button class="btn" id="bpv">Xem trước</button><button class="btn pri" id="bok" hidden>Thêm tất cả</button></div></details></div>
  <div class="card"><h2>Quy định đăng ký</h2><div style="max-width:320px;margin-top:8px"><label for="ld">Đăng ký trước tối thiểu (ngày làm việc)</label><input type="number" id="ld" min="0" max="10" value="${S.settings.lead??1}"></div></div>
  <div class="card"><h2>Tình trạng chìa khóa</h2><p class="small mut">Đơn vị chỉ gửi được đăng ký khi đã có đủ chìa của: đơn vị, kho tiếp nhận, trưởng phòng và cán bộ tổng hợp.</p>
  <table class="stack"><thead><tr><th>Người giữ</th><th>Tình trạng</th><th></th></tr></thead><tbody>${holders.map(h=>`<tr><td>${esc(holderName(h))}</td><td>${S.pub[h]?'<span class="pill p-ok">Đã khởi tạo</span>':'<span class="pill p-warn">Chưa khởi tạo</span>'}</td><td>${S.pub[h]&&h!=='TP'?`<button class="btn sm bad" data-reset="${esc(h)}">Xóa để tạo lại</button>`:''}</td></tr>`).join('')}</tbody></table>
@@ -398,8 +402,21 @@ function vSet(){const holders=['TP','TH',...S.khos.map(k=>k.id),...S.units.map(u
  document.querySelectorAll('[data-kn]').forEach(i=>i.onchange=()=>FB.setDoc(D('khos',i.dataset.kn),{name:i.value.trim()||i.dataset.kn},{merge:true}).then(()=>toast('Đã lưu tên kho')).catch(e=>toast(errVN(e))));
  document.querySelectorAll('[data-u]').forEach(s=>s.onchange=()=>FB.updateDoc(D('units',s.dataset.u),{kho:s.value}).then(()=>toast('Đã cập nhật kho tiếp nhận')).catch(e=>toast(errVN(e))));
  $('#au').onclick=()=>{const n=$('#nu').value.trim();if(!n){toast('Nhập tên đơn vị');return}FB.setDoc(FB.doc(COL('units')),{name:n,kho:$('#nk').value}).then(()=>toast('Đã thêm '+n)).catch(e=>toast(errVN(e)))};
+ bindBulk();
  $('#ld').onchange=e=>FB.setDoc(D('settings','main'),{lead:Math.max(0,Math.min(10,parseInt(e.target.value)||0))},{merge:true}).then(()=>toast('Đã lưu quy định')).catch(x=>toast(errVN(x)));
  document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>confirmBox(`Xóa chìa khóa của ${holderName(b.dataset.reset)}?`,'Người giữ sẽ phải khởi tạo lại và không mở được các đăng ký cũ của mình.',async()=>{const h=b.dataset.reset;const w=FB.writeBatch(db);w.delete(D('pubkeys',h));w.delete(D('privkeys',h));await w.commit();toast('Đã xóa chìa khóa')}))}
+function parseBulk(txt){const norm=x=>String(x).normalize('NFC').trim().toLowerCase().replace(/\s+/g,' ');const have=new Set(S.units.map(u=>norm(u.name)));const seen=new Set();
+ return txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{let m=l.match(/^(.*)[\t;|]\s*([^\t;|]+)$/)||l.match(/^(.*),\s*([^,]+)$/);
+  if(!m)return{name:l,err:'Thiếu số kho'};const name=m[1].trim().replace(/\s+/g,' '),kt=m[2].trim();let kho=null;
+  const d=kt.match(/(\d+)/);if(d&&S.khos.some(k=>k.id==='K'+d[1]))kho='K'+d[1];else{const t=norm(kt);const f=S.khos.find(k=>norm(k.name)===t);if(f)kho=f.id;else{const g=S.khos.filter(k=>norm(k.name).includes(t.replace(/^kho( tiền)? /,''))||t.includes(norm(k.name)));if(g.length===1)kho=g[0].id}}
+  if(!name)return{name:l,err:'Thiếu tên đơn vị'};if(!kho)return{name,err:'Không nhận ra kho "'+kt+'"'};
+  const n=norm(name);if(have.has(n))return{name,kho,skip:'Đã có, bỏ qua'};if(seen.has(n))return{name,kho,skip:'Trùng dòng trên, bỏ qua'};seen.add(n);return{name,kho}})}
+function bindBulk(){let rows=[];
+ $('#bpv').onclick=()=>{rows=parseBulk($('#bulk').value);const add=rows.filter(r=>!r.err&&!r.skip);
+  $('#bp').innerHTML=rows.length?`<p class="small"><b>${add.length}</b> đơn vị sẽ được thêm · ${rows.filter(r=>r.skip).length} bỏ qua · ${rows.filter(r=>r.err).length} lỗi</p><div class="scroll"><table><thead><tr><th>STT</th><th>Tên đơn vị</th><th>Kho tiếp nhận</th><th>Kết quả</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r.name)}</td><td>${r.kho?esc(khoName(r.kho)):''}</td><td>${r.err?'<span class="pill p-bad">'+esc(r.err)+'</span>':r.skip?'<span class="pill p-mut">'+esc(r.skip)+'</span>':'<span class="pill p-ok">Thêm mới</span>'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="err">Chưa có dòng nào.</p>';
+  $('#bok').hidden=!add.length;$('#bok').textContent=`Thêm tất cả (${add.length})`};
+ $('#bok').onclick=async()=>{const add=rows.filter(r=>!r.err&&!r.skip);if(!add.length)return;const b=$('#bok');b.disabled=true;b.textContent='Đang thêm…';
+  try{for(let i=0;i<add.length;i+=400){const w=FB.writeBatch(db);add.slice(i,i+400).forEach(r=>w.set(FB.doc(COL('units')),{name:r.name,kho:r.kho}));await w.commit()}toast(`Đã thêm ${add.length} đơn vị`);$('#bulk').value='';rows=[];document.activeElement?.blur();renderApp()}catch(e){toast(errVN(e));b.disabled=false;b.textContent=`Thêm tất cả (${add.length})`}}}
 function confirmBox(t,body,fn){const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" style="max-width:460px"><h2>${esc(t)}</h2><p class="mut">${esc(body)}</p><div class="row"><button class="btn bad" data-y>Đồng ý</button><button class="btn" data-n>Hủy</button></div></div>`;document.body.appendChild(m);m.querySelector('[data-n]').onclick=()=>closeModal(m);m.querySelector('[data-y]').onclick=async()=>{try{await fn()}catch(e){toast(errVN(e))}closeModal(m)}}
 
 /* ---------- tài khoản (trưởng phòng) ---------- */
@@ -439,6 +456,10 @@ function lockNow(){unlocked={};plain.clear();if(user)renderApp()}
 let idleT;const bump=()=>{clearTimeout(idleT);idleT=setTimeout(()=>{if(user&&Object.keys(unlocked).length){lockNow();toast('Đã tự khóa số tiền do không thao tác')}},IDLE_MINUTES*60000)};
 ['pointerdown','keydown','scroll'].forEach(ev=>addEventListener(ev,bump,{passive:true}));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)bump()});
+
+/* ---------- nút hiện/ẩn mật khẩu ---------- */
+function addEyes(root){root.querySelectorAll?.('input[type=password]').forEach(i=>{if(i.dataset.eye)return;i.dataset.eye='1';const b=document.createElement('button');b.type='button';b.className='btn sm';b.textContent='Hiện';b.style.marginTop='6px';b.setAttribute('aria-label','Hiện hoặc ẩn nội dung ô');b.onclick=()=>{const h=i.type==='password';i.type=h?'text':'password';b.textContent=h?'Ẩn':'Hiện';i.focus()};i.after(b)})}
+new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>{if(n.nodeType===1)addEyes(n)}))).observe(document.body,{childList:true,subtree:true});
 
 /* ---------- khởi động ---------- */
 (async()=>{if(!window.crypto?.subtle){msgScreen('Trình duyệt chưa hỗ trợ','Vui lòng mở bằng Chrome, Edge hoặc Safari bản mới, qua địa chỉ https.');return}
