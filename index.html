@@ -94,8 +94,9 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "853350049616",
   appId: "1:853350049616:web:0d0160c6ebabc999336e55"
 };
+const DEFAULT_PW = 'Abc12345';            // mật khẩu ban đầu của mọi tài khoản mới; người dùng bắt buộc đổi ở lần đăng nhập đầu
 const LOGIN_DOMAIN = 'dkgd-kv9.local';   // tên đăng nhập "qtdnd.tanan" -> qtdnd.tanan@dkgd-kv9.local
-const IDLE_MINUTES = 15;                 // không thao tác 15 phút thì tự khóa số tiền
+const IDLE_MINUTES = 30;                 // không thao tác 30 phút thì tự khóa số tiền
 const FB_VERSION = '10.12.2';
 
 const $=s=>document.querySelector(s);
@@ -104,11 +105,13 @@ const TE=new TextEncoder(),TD=new TextDecoder();
 const b64=b=>{const u=new Uint8Array(b);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)};
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const ITER=310000;
-const DENOMS=[500000,200000,100000,50000,20000,10000,5000,2000,1000,500,200,100];
+const DENOMS=[500000,200000,100000,50000,20000,10000,5000,2000,1000,500,200];
 const POLY=new Set([500000,200000,100000,50000,20000,10000]);
-const TYPES={nop:['Nộp tiền mặt','Tiền đủ tiêu chuẩn lưu thông'],rut:['Rút tiền mặt','Nhận tiền từ kho NHNN'],kdtlt:['Nộp tiền KĐTLT','Tiền không đủ tiêu chuẩn lưu thông'],doi:['Đổi, cơ cấu mệnh giá','Đổi lấy mệnh giá nhỏ hoặc lớn']};
+const TYPES={nop:['Nộp tiền mặt','Tiền đủ và không đủ tiêu chuẩn lưu thông'],rut:['Rút tiền mặt','Nhận tiền từ kho NHNN'],doi:['Đổi, cơ cấu mệnh giá','Đổi lấy mệnh giá nhỏ hoặc lớn'],kdtlt:['Nộp tiền KĐTCLT','Tiền không đủ tiêu chuẩn lưu thông']};
+const FORM_TYPES=['nop','rut','doi'];
 const STATUS={cho:['Chờ duyệt','warn'],xacnhan:['Đã xác nhận','ok'],dieuchinh:['Điều chỉnh lịch','info'],tuchoi:['Từ chối','bad'],hoanthanh:['Đã hoàn thành','mut'],huy:['Đơn vị đã hủy','mut']};
-const ROLES={unit:'Đơn vị (QTDND, chi nhánh TCTD)',kho:'Cán bộ kho',th:'Cán bộ tổng hợp',tp:'Trưởng phòng'};
+const ROLES={unit:'Đơn vị (TCTD)',kho:'Công chức kho',cth:'Công chức tổng hợp kho',pt:'Phụ trách kho (địa bàn)',tp:'Trưởng phòng'};
+const KHOROLES=['kho','cth','pt'];const isStaff=()=>KHOROLES.includes(user?.role);
 const SLOTS=['Sáng (7:30 – 11:00)','Chiều (13:30 – 16:30)'];
 
 let FB=null,db=null,auth=null,secAuth=null;
@@ -139,8 +142,9 @@ async function unwrapPriv(h,pass){return C.decrypt({name:'AES-GCM',iv:unb64(h.iv
 async function wrapFor(raw,pubJwk){const pub=await C.importKey('jwk',pubJwk,EC,false,[]);const e=await C.generateKey(EC,true,['deriveKey']);const k=await C.deriveKey({name:'ECDH',public:pub},e.privateKey,{name:'AES-GCM',length:256},false,['encrypt']);const iv=rnd(12);return{epk:await C.exportKey('jwk',e.publicKey),iv:b64(iv),w:b64(await C.encrypt({name:'AES-GCM',iv},k,raw))}}
 async function unwrapWith(en,priv){const epk=await C.importKey('jwk',en.epk,EC,false,[]);const k=await C.deriveKey({name:'ECDH',public:epk},priv,{name:'AES-GCM',length:256},false,['decrypt']);return C.decrypt({name:'AES-GCM',iv:unb64(en.iv)},k,unb64(en.w))}
 async function seal(payload,holders){const raw=rnd(32),iv=rnd(12);const ck=await C.importKey('raw',raw,'AES-GCM',false,['encrypt']);const ct=await C.encrypt({name:'AES-GCM',iv},ck,TE.encode(JSON.stringify(payload)));const k={};for(const h of holders)k[h]=await wrapFor(raw,S.pub[h]);return{iv:b64(iv),ct:b64(ct),k}}
-const holder=()=>user.role==='unit'?user.unit:user.role==='kho'?user.kho:user.role==='tp'?'TP':'TH';
-const holderName=h=>h==='TP'?'Trưởng phòng':h==='TH'?'Cán bộ tổng hợp':/^K\d$/.test(h)?khoName(h):unitName(h);
+const holder=()=>user.role==='unit'?user.unit:isStaff()?user.uid:'TP';
+const staffKeys=k=>Object.entries(S.pkm||{}).filter(([id,v])=>v.kho===k&&!v.disabled&&KHOROLES.includes(v.role)).map(([id])=>id);
+const holderName=h=>h==='TP'?'Trưởng phòng':S.pkm?.[h]?.name?S.pkm[h].name+' ('+(ROLES[S.pkm[h].role]||'')+')':h===user?.uid?(user.name||'bạn'):/^K\d$/.test(h)?khoName(h):unitName(h);
 async function rawOf(r){const h=holder();if(!unlocked[h]||!r.enc?.k?.[h])return null;return unwrapWith(r.enc.k[h],unlocked[h])}
 async function openRec(r){const key=r.id+'|'+(r.enc?.ct||'').slice(0,16);if(plain.has(key))return plain.get(key);const raw=await rawOf(r);if(!raw)return null;const ck=await C.importKey('raw',raw,'AES-GCM',false,['decrypt']);const p=JSON.parse(TD.decode(await C.decrypt({name:'AES-GCM',iv:unb64(r.enc.iv)},ck,unb64(r.enc.ct))));plain.set(key,p);return p}
 
@@ -160,10 +164,14 @@ function listen(){unsubs.forEach(u=>u());unsubs=[];
  const on=(q,fn)=>unsubs.push(FB.onSnapshot(q,fn,e=>toast(errVN(e))));
  on(COL('khos'),s=>{S.khos=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.id.localeCompare(b.id));soft()});
  on(COL('units'),s=>{S.units=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name,'vi'));soft()});
- on(COL('pubkeys'),s=>{S.pub={};s.docs.forEach(d=>S.pub[d.id]=d.data().pub);soft()});
- on(D('settings','main'),s=>{S.settings=s.exists()?s.data():{lead:1};soft()});
- const rq=user.role==='unit'?FB.query(COL('regs'),FB.where('unit','==',user.unit)):user.role==='kho'?FB.query(COL('regs'),FB.where('kho','==',user.kho)):COL('regs');
+ on(COL('pubkeys'),s=>{S.pub={};S.pkm={};s.docs.forEach(d=>{S.pub[d.id]=d.data().pub;S.pkm[d.id]=d.data()});soft()});
+ on(D('settings','main'),s=>{S.settings=s.exists()?s.data():{};soft()});
+ const byKho=c=>isStaff()?FB.query(COL(c),FB.where('kho','==',user.kho)):COL(c);
+ const rq=user.role==='unit'?FB.query(COL('regs'),FB.where('unit','==',user.unit)):byKho('regs');
  on(rq,s=>{S.recs=s.docs.map(d=>({id:d.id,...d.data()}));soft()});
+ if(user.role!=='unit')on(byKho('reports'),s=>{S.reps=s.docs.map(d=>({id:d.id,...d.data()}));soft()});
+ if(user.role==='tp'||user.role==='pt')on(user.role==='pt'?FB.query(COL('lates'),FB.where('kho','==',user.kho)):COL('lates'),s=>{S.lates=s.docs.map(d=>({id:d.id,...d.data()}));soft()});
+ if(user.role==='unit')on(D('unlocks',user.unit),s=>{S.unlock=s.exists()?s.data():null;if(tab==='new'&&$('#lockb')){updateLockBanner();checkDate()}else soft()});
  if(user.role==='tp')on(COL('users'),s=>{S.users=s.docs.map(d=>({id:d.id,...d.data()}));soft()})}
 let touched=false;
 const editing=()=>{const ae=document.activeElement;return!!(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&ae.closest('#main'))};
@@ -178,7 +186,8 @@ function closeModal(m){m.remove();flush()}
 const khoName=id=>S.khos.find(k=>k.id===id)?.name||id;
 const unitName=id=>S.units.find(u=>u.id===id)?.name||'(đơn vị)';
 const visible=()=>S.recs;
-const canAct=r=>user.role==='tp'||(user.role==='kho'&&r.kho===user.kho);
+const canAct=r=>user.role==='tp'||((user.role==='kho'||user.role==='pt')&&r.kho===user.kho);
+const canAlloc=r=>user.role==='tp'||((user.role==='cth'||user.role==='pt')&&r.kho===user.kho);
 const effDate=r=>r.adj?r.adj.date:r.date, effSlot=r=>r.adj?r.adj.slot:r.slot;
 const pill=s=>`<span class="pill p-${STATUS[s][1]}">${STATUS[s][0]}</span>`;
 const SEAL=`<svg class="seal" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20.5" fill="none" stroke="#f2cf8f" stroke-width="1.5"/><circle cx="22" cy="22" r="16" fill="none" stroke="#f2cf8f" stroke-width=".8" stroke-dasharray="2 2"/><text x="22" y="25.5" text-anchor="middle" font-size="9" font-weight="700" fill="#f2cf8f" font-family="Be Vietnam Pro,sans-serif">NHNN</text></svg>`;
@@ -208,103 +217,151 @@ async function onAuth(u){unsubs.forEach(x=>x());unsubs=[];user=null;unlocked={};
  msgScreen('Đang tải…','Đang kiểm tra quyền truy cập.');
  let p;try{const s=await FB.getDoc(D('users',u.uid));p=s.exists()?s.data():null}catch(e){p=null}
  if(!p||p.active!==true){msgScreen('Tài khoản chưa được cấp quyền',`Tài khoản <b>${esc(u.email)}</b> chưa được trưởng phòng gán vai trò hoặc đã bị khóa.`,'<button class="btn" id="lo">Đăng xuất</button>');$('#lo').onclick=()=>FB.signOut(auth);return}
- user={uid:u.uid,email:u.email,...p};tab=TABS[user.role][0][0];draft=null;
+ user={uid:u.uid,email:u.email,...p};if(!TABS[user.role]){msgScreen('Vai trò không còn sử dụng',`Tài khoản <b>${esc(u.email)}</b> mang vai trò cũ. Vui lòng liên hệ trưởng phòng để được cấp lại.`,'<button class="btn" id="lo">Đăng xuất</button>');$('#lo').onclick=()=>FB.signOut(auth);user=null;return}tab=TABS[user.role][0][0];draft=null;
+ if(user.mustChange){renderForcePw();return}
  if(user.role==='tp'){const k=await FB.getDocs(COL('khos')).catch(()=>null);if(k&&k.empty){renderInit();return}}
  listen();renderApp()}
+function renderForcePw(){$('#app').innerHTML=BAND(esc(user.name||user.email))+`<div class="login"><div class="card"><h2>Đổi mật khẩu lần đầu</h2>
+ <p class="small mut">Tài khoản đang dùng mật khẩu ban đầu do Phòng Tiền tệ – Kho quỹ cấp. Vì an toàn, bạn cần đổi sang mật khẩu riêng trước khi sử dụng. Mật khẩu mới tối thiểu 8 ký tự, có cả chữ và số, khác mật khẩu ban đầu.</p>
+ <label for="f0">Mật khẩu hiện tại</label><input type="password" id="f0" autocomplete="current-password"><label for="f1" style="margin-top:10px">Mật khẩu mới</label><input type="password" id="f1" autocomplete="new-password"><label for="f2" style="margin-top:10px">Nhập lại mật khẩu mới</label><input type="password" id="f2" autocomplete="new-password">
+ <div class="err" id="fe"></div><div class="row" style="margin-top:12px"><button class="btn pri" id="fgo">Đổi mật khẩu và tiếp tục</button><button class="btn" id="flo">Đăng xuất</button></div></div></div>`;
+ $('#flo').onclick=()=>FB.signOut(auth);
+ $('#fgo').onclick=async()=>{const e=$('#fe'),n1=$('#f1').value;e.textContent='';if(n1.length<8||!/\d/.test(n1)||!/[a-zA-Z]/.test(n1)){e.textContent='Mật khẩu mới tối thiểu 8 ký tự, có cả chữ và số.';return}if(n1===DEFAULT_PW||n1===$('#f0').value){e.textContent='Mật khẩu mới phải khác mật khẩu ban đầu.';return}if(n1!==$('#f2').value){e.textContent='Hai lần nhập không khớp.';return}
+  const b=$('#fgo');b.disabled=true;b.textContent='Đang đổi…';
+  try{const u=auth.currentUser;await FB.reauthenticateWithCredential(u,FB.EmailAuthProvider.credential(u.email,$('#f0').value));await FB.updatePassword(u,n1);await FB.updateDoc(D('users',u.uid),{mustChange:false});user.mustChange=false;toast('Đã đổi mật khẩu');
+   if(user.role==='tp'){const k=await FB.getDocs(COL('khos')).catch(()=>null);if(k&&k.empty){renderInit();return}}listen();renderApp()}catch(x){e.textContent=errVN(x).replace('Tên đăng nhập hoặc mật khẩu','Mật khẩu hiện tại');b.disabled=false;b.textContent='Đổi mật khẩu và tiếp tục'}}}
 
 /* ---------- khởi tạo hệ thống (trưởng phòng, lần đầu) ---------- */
-function renderInit(){msgScreen('Khởi tạo hệ thống','Lần đầu sử dụng: tạo 4 kho và quy định mặc định (đăng ký trước 1 ngày làm việc). Tên kho có thể đổi sau trong mục Cài đặt.','<button class="btn pri" id="ini">Khởi tạo</button>');
- $('#ini').onclick=async()=>{try{const b=FB.writeBatch(db);[1,2,3,4].forEach(i=>b.set(D('khos','K'+i),{name:'Kho tiền số '+i}));b.set(D('settings','main'),{lead:1});await b.commit();listen();renderApp();toast('Đã khởi tạo 4 kho')}catch(e){toast(errVN(e))}}}
+function renderInit(){msgScreen('Khởi tạo hệ thống','Lần đầu sử dụng: tạo 4 kho với quy định mặc định. Tên kho có thể đổi sau trong mục Cài đặt.','<button class="btn pri" id="ini">Khởi tạo</button>');
+ $('#ini').onclick=async()=>{try{const b=FB.writeBatch(db);[1,2,3,4].forEach(i=>b.set(D('khos','K'+i),{name:'Kho tiền số '+i}));b.set(D('settings','main'),{});await b.commit();listen();renderApp();toast('Đã khởi tạo 4 kho')}catch(e){toast(errVN(e))}}}
 
 /* ---------- khung ứng dụng ---------- */
-const TABS={unit:[['new','Đăng ký mới'],['mine','Đăng ký của đơn vị']],kho:[['queue','Chờ xử lý'],['cal','Lịch giao nhận'],['all','Tất cả đăng ký']],tp:[['ov','Tổng quan'],['all','Đăng ký'],['cal','Lịch giao nhận'],['set','Cài đặt'],['acct','Tài khoản']],th:[['ov','Tổng quan'],['all','Đăng ký'],['cal','Lịch giao nhận']]};
+const TABS={unit:[['new','Đăng ký mới'],['mine','Đăng ký của đơn vị']],kho:[['queue','Chờ xử lý'],['cal','Lịch giao nhận'],['all','Tất cả đăng ký']],cth:[['all','Đăng ký – cân đối'],['rep','Báo cáo'],['cal','Lịch giao nhận']],pt:[['ov','Tổng quan'],['queue','Chờ xử lý'],['all','Tất cả đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận']],tp:[['ov','Tổng quan'],['all','Đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận'],['set','Cài đặt'],['acct','Tài khoản']]};
 function renderApp(){pending=false;const h=holder(),op=!!unlocked[h];
- const sub=esc(user.name||user.email)+(user.role==='kho'?' · '+esc(khoName(user.kho)):user.role==='unit'?' · '+esc(unitName(user.unit)):'');
+ const sub=esc(user.name||user.email)+(isStaff()?' · '+esc(ROLES[user.role])+' · '+esc(khoName(user.kho)):user.role==='unit'?' · '+esc(unitName(user.unit)):'');
  $('#app').innerHTML=`<div class="band"><div class="hd">${SEAL}<div class="t"><h1>Cổng đăng ký giao dịch tiền mặt</h1><small>${sub}</small></div>
  <button class="btn onband" id="keyb">${LOCK(op)} ${!S.pub[h]?'Chưa có chìa khóa':op?'Đã mở khóa số tiền':'Số tiền đang khóa'}</button><button class="btn onband" id="pwb">Đổi mật khẩu</button><button class="btn onband" id="out">Đăng xuất</button></div></div>
- <nav class="tabs">${TABS[user.role].map(([k,t])=>`<button data-tab="${k}" aria-current="${k===tab}">${t}${k==='queue'||(k==='all'&&user.role==='tp')?cnt():''}</button>`).join('')}</nav><main class="wrap" id="main"></main>`;
+ <nav class="tabs">${TABS[user.role].map(([k,t])=>`<button data-tab="${k}" aria-current="${k===tab}">${t}${k==='queue'||(k==='all'&&user.role==='tp')?cnt():k==='rep'&&user.role!=='cth'?repCnt():''}</button>`).join('')}</nav><main class="wrap" id="main"></main>`;
  $('#out').onclick=()=>{unlocked={};plain.clear();FB.signOut(auth)};
  $('#keyb').onclick=keyModal;$('#pwb').onclick=pwModal;
  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;renderApp()});
  if(!S.pub[h]&&tab!=='acct'&&tab!=='set'){$('#main').innerHTML=initKeyCard();bindInitKey();if(user.role!=='unit')return}
- ({new:vNew,mine:()=>vList(r=>true),queue:()=>vList(r=>r.status==='cho',true),all:()=>vList(r=>true),cal:vCal,ov:vOv,set:vSet,acct:vAcct})[tab]()}
+ ({new:vNew,mine:()=>vList(r=>true),queue:()=>vList(r=>r.status==='cho',true),all:()=>vList(r=>true),cal:vCal,ov:vOv,set:vSet,acct:vAcct,rep:vRep,late:vLate})[tab]()}
+function repCnt(){const n=(S.reps||[]).filter(r=>r.status==='cho_duyet'&&(user.role==='tp'||r.kho===user.kho)).length;return n?` (${n})`:''}
 function cnt(){const n=visible().filter(r=>r.status==='cho').length;return n?` (${n})`:''}
 function lockBox(){return`<div class="lock">${LOCK(false)}<div class="grow small">Số tiền được niêm phong. Nhập cụm mật khẩu của ${esc(holderName(holder()))} để xem.</div><button class="btn sm pri" data-unlock>Mở khóa</button></div>`}
 function bindUnlock(root=document){root.querySelectorAll('[data-unlock]').forEach(b=>b.onclick=keyModal)}
 
 /* ---------- khởi tạo chìa khóa của người giữ ---------- */
 function initKeyCard(){const h=holder();return`<div class="card" id="ik"><h2>Khởi tạo chìa khóa cho ${esc(holderName(h))}</h2>
- <p class="small mut">${user.role==='kho'?'Chỉ <b>một</b> cán bộ của kho làm bước này. Cán bộ còn lại dùng chung cụm mật khẩu. ':''}${user.role==='unit'?'Đơn vị cần khởi tạo chìa khóa trước khi gửi đăng ký đầu tiên, để xem lại được số tiền mình đã gửi. ':''}Cụm mật khẩu tối thiểu 16 ký tự, gõ không dấu. Ghi vào giấy, cho vào phong bì niêm phong, cất két. <b>Quên cụm mật khẩu thì không mở lại được số tiền.</b></p>
+ <p class="small mut">${isStaff()?'Mỗi người có <b>chìa khóa riêng</b> để xác định trách nhiệm; không chia sẻ cụm mật khẩu cho người khác. Sau khi tạo, phụ trách kho hoặc trưởng phòng sẽ <b>cấp quyền xem</b> các đăng ký đã có của kho cho bạn. ':''}${user.role==='unit'?'Đơn vị cần khởi tạo chìa khóa trước khi gửi đăng ký đầu tiên, để xem lại được số tiền mình đã gửi. ':''}Cụm mật khẩu tối thiểu 12 ký tự, gõ không dấu. Ghi vào giấy, cho vào phong bì niêm phong, cất két. <b>Quên cụm mật khẩu thì không mở lại được số tiền.</b></p>
  <div class="grid" style="margin-top:8px"><div><label for="k1">Cụm mật khẩu</label><input type="password" id="k1" autocomplete="new-password"><div class="meter"><i id="km"></i></div></div><div><label for="k2">Nhập lại</label><input type="password" id="k2" autocomplete="new-password"></div></div>
  <div class="err" id="ke"></div><button class="btn pri" style="margin-top:10px" id="kb">Tạo chìa khóa</button></div>`}
 function bindInitKey(){if(!$('#kb'))return;$('#k1').oninput=e=>meter(e.target.value,$('#km'));
  $('#kb').onclick=async()=>{const p1=$('#k1').value,p2=$('#k2').value,e=$('#ke');e.textContent='';const v=checkPass(p1,p2);if(v){e.textContent=v;return}
   const h=holder();$('#kb').disabled=true;$('#kb').textContent='Đang tạo…';
   try{const kp=await C.generateKey(EC,true,['deriveKey']);const pub=await C.exportKey('jwk',kp.publicKey);const pk=await C.exportKey('pkcs8',kp.privateKey);const w=await wrapPriv(pk,p1);
-   const wb=FB.writeBatch(db);wb.set(D('pubkeys',h),{pub,at:nowIso()});wb.set(D('privkeys',h),{...w,at:nowIso()});await wb.commit();
-   unlocked[h]=await C.importKey('pkcs8',pk,EC,false,['deriveKey']);S.pub[h]=pub;document.activeElement?.blur();renderApp();toast('Đã tạo chìa khóa. Hãy cất phong bì dự phòng.')}catch(x){e.textContent=errVN(x)+' (có thể một cán bộ khác của kho đã tạo trước; hãy tải lại trang).';$('#kb').disabled=false;$('#kb').textContent='Tạo chìa khóa'}}}
-function checkPass(p1,p2){if(p1.length<16)return'Cụm mật khẩu phải có ít nhất 16 ký tự.';if(/[^\x20-\x7E]/.test(p1))return'Vui lòng gõ không dấu để tránh lỗi bộ gõ.';if(p1!==p2)return'Hai lần nhập không khớp.';return''}
-function strength(p){let s=0;if(p.length>=16)s++;if(p.length>=20)s++;if(/[A-Z]/.test(p)&&/[a-z]/.test(p))s++;if(/\d/.test(p))s++;if(/[^A-Za-z0-9]/.test(p))s++;return s}
+   const wb=FB.writeBatch(db);wb.set(D('pubkeys',h),isStaff()?{pub,at:nowIso(),kho:user.kho,role:user.role,name:user.name||user.email}:{pub,at:nowIso()});wb.set(D('privkeys',h),{...w,at:nowIso()});await wb.commit();
+   unlocked[h]=await C.importKey('pkcs8',pk,EC,false,['deriveKey']);S.pub[h]=pub;if(isStaff())(S.pkm=S.pkm||{})[h]={pub,kho:user.kho,role:user.role,name:user.name};document.activeElement?.blur();renderApp();toast('Đã tạo chìa khóa. Hãy cất phong bì dự phòng.')}catch(x){e.textContent=errVN(x);$('#kb').disabled=false;$('#kb').textContent='Tạo chìa khóa'}}}
+function checkPass(p1,p2){if(p1.length<12)return'Cụm mật khẩu phải có ít nhất 12 ký tự.';if(/[^\x20-\x7E]/.test(p1))return'Vui lòng gõ không dấu để tránh lỗi bộ gõ.';if(p1!==p2)return'Hai lần nhập không khớp.';return''}
+function strength(p){let s=0;if(p.length>=12)s++;if(p.length>=16)s++;if(/[A-Z]/.test(p)&&/[a-z]/.test(p))s++;if(/\d/.test(p))s++;if(/[^A-Za-z0-9]/.test(p))s++;return s}
 function meter(v,el){const s=strength(v);el.style.cssText=`width:${s*20}%;background:${['var(--bad)','var(--bad)','var(--warn)','var(--warn)','var(--ok)','var(--ok)'][s]}`}
 
 /* ---------- đăng ký mới ---------- */
-function blankDraft(){return{type:'rut',date:addWork(S.settings.lead??1),slot:SLOTS[0],nguoi:'',chucvu:'',note:'',rows:{},rows2:{}}}
+const ATM_DENOMS=[500000,200000,100000,50000,10000];
+const RULES=()=>({max500:60,threshold:2e9,minBelow:4,minAbove:6,...(S.settings.rules||{})});
+const fmtBo=b=>Number(b||0).toLocaleString('vi-VN',{maximumFractionDigits:1});
+const boOf=to=>to/1000;
+const dLabel=s=>`${dow(s)}, ${vnDate(s)}`;
+function workList(from,n){const out=[];const d=new Date(from+'T12:00:00');while(out.length<n){const w=d.getDay();if(w&&w<6)out.push(dstr(d));d.setDate(d.getDate()+1)}return out}
+function dateSelect(id,cur,from){const L=workList(from,25);if(cur&&!L.includes(cur))L.unshift(cur);return`<select id="${id}">${L.map(s=>`<option value="${s}" ${s===cur?'selected':''}>${dLabel(s)}</option>`).join('')}</select>`}
+function blankDraft(){const n=vnNow();const late=lockInfo().locked&&unlockValid();let date=workList(n.date,3)[0],slot=SLOTS.find(sl=>!sessionMsg(date,sl,late));if(!slot){date=workList(n.date,3).find(x=>x>n.date);slot=SLOTS[0]}return{type:'rut',date,slot,nguoi:'',chucvu:'',note:'',rows:{},rows2:{},rowsK:{},atm:{},atmOn:false,nopTab:'rows'}}
+const decAllowed=()=>false;
 function vNew(){if(!draft)draft=blankDraft();const d=draft,u=S.units.find(x=>x.id===user.unit);
  if(!u){$('#main').insertAdjacentHTML('beforeend','<div class="card"><p class="mut">Tài khoản chưa được gắn với đơn vị. Liên hệ trưởng phòng.</p></div>');return}
  if(!S.pub[user.unit])return;
- const lead=S.settings.lead??1,min=addWork(lead);
- $('#main').innerHTML=`<div class="card"><h2>Đăng ký giao dịch với ${esc(khoName(u.kho))}</h2><p class="mut small">Đơn vị được gán theo địa bàn vào ${esc(khoName(u.kho))}. Đăng ký trước ít nhất ${lead} ngày làm việc.</p>
- <div class="types" role="group" aria-label="Loại giao dịch">${Object.entries(TYPES).map(([k,[t,s]])=>`<button data-type="${k}" aria-pressed="${d.type===k}"><b>${t}</b><span>${s}</span></button>`).join('')}</div></div>
+ const R=RULES();const today=vnNow().date;if(!d.date||d.date<today)d.date=workList(today,1)[0];
+ $('#main').innerHTML=`<div class="card"><h2>Đăng ký giao dịch với ${esc(khoName(u.kho))}</h2><p class="mut small">Đơn vị được gán theo địa bàn vào ${esc(khoName(u.kho))}.</p><div id="lockb" style="margin:8px 0 12px">${lockBannerHtml()}</div>
+ <div class="types" role="group" aria-label="Loại giao dịch">${FORM_TYPES.map(k=>{const[t,s]=TYPES[k];return`<button data-type="${k}" aria-pressed="${d.type===k}"><b>${t}</b><span>${s}</span></button>`}).join('')}</div></div>
  <div class="card"><h3>Thời gian và người giao nhận</h3><div class="grid" style="margin-top:10px">
- <div><label for="fd">Ngày giao dịch</label><input type="date" id="fd" min="${min}" value="${esc(d.date)}"><div class="err" id="ed"></div></div>
+ <div><label for="fd">Ngày giao dịch</label>${dateSelect('fd',d.date,today)}<div class="err" id="ed"></div></div>
  <div><label for="fs">Buổi</label><select id="fs">${SLOTS.map(s=>`<option ${s===d.slot?'selected':''}>${s}</option>`).join('')}</select></div>
  <div><label for="fn">Người giao nhận</label><input id="fn" value="${esc(d.nguoi)}" placeholder="Họ và tên"><div class="err" id="en"></div></div>
  <div><label for="fc">Chức vụ</label><input id="fc" value="${esc(d.chucvu)}" placeholder="Ví dụ: Thủ quỹ"></div></div>
- <label for="fg" style="margin-top:10px">Ghi chú</label><textarea id="fg" rows="2">${esc(d.note)}</textarea></div>
- <div class="card"><h3>${d.type==='doi'?'Mệnh giá nộp vào':'Số lượng theo mệnh giá'}</h3><p class="mut small">Nhập số tờ; hệ thống tự quy đổi bó, thếp (1 bó = 10 thếp = 1.000 tờ) và thành tiền.</p>${denomTable('rows')}</div>
- ${d.type==='doi'?`<div class="card"><h3>Mệnh giá đề nghị nhận</h3>${denomTable('rows2')}<div class="err" id="e2"></div></div>`:''}
- <div class="card"><div class="lock">${LOCK(false)}<div class="grow small">Khi bấm Gửi, số tiền được niêm phong ngay trên máy của đơn vị. Chỉ ${esc(khoName(u.kho))}, trưởng phòng, cán bộ tổng hợp và chính đơn vị mở được.</div></div>
+ <div class="grid" style="margin-top:10px;align-items:end"><div><label for="fg">Ghi chú</label><input id="fg" value="${esc(d.note)}" placeholder="${d.type==='nop'?'Tờ lẻ KĐTCLT (nếu đã được NHNN KV9 chấp thuận trước), ví dụ: kèm 350 tờ loại 10.000':'Không bắt buộc'}"></div>
+ ${d.type==='rut'?`<div><label style="display:flex;gap:10px;align-items:center;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:${d.atmOn?'var(--accbg)':'transparent'};cursor:pointer;color:var(--ink)"><input type="checkbox" id="fatm" ${d.atmOn?'checked':''} style="width:20px;min-height:20px"> Nạp tiền máy giao dịch tự động</label></div>`:''}</div></div>
+ <div class="card"><div class="total" style="margin:0 0 12px"><span>Tổng tiền đề nghị ${d.type==='rut'?'rút':d.type==='doi'?'đổi':'nộp'}${d.type==='rut'&&d.atmOn?' (đã bao gồm phần nạp ATM)':''}<br><span class="small mut" id="w-all"></span></span><b id="t-all">0 đ</b></div>
+ ${d.type==='nop'?`<div class="seg" role="tablist" style="margin-bottom:10px;display:flex;flex-wrap:wrap"><button role="tab" data-ntab="rows" aria-pressed="${d.nopTab==='rows'}">Tiền đủ TCLT · <span id="tt-rows">0 đ</span></button><button role="tab" data-ntab="rowsK" aria-pressed="${d.nopTab==='rowsK'}">Tiền không đủ TCLT · <span id="tt-rowsK">0 đ</span></button></div>
+ <h3>${d.nopTab==='rows'?'Tiền đủ tiêu chuẩn lưu thông (ĐTCLT)':'Tiền không đủ tiêu chuẩn lưu thông (KĐTCLT)'}</h3><p class="mut small">Nhập <b>số bó</b> (1 bó = 1.000 tờ). Đơn vị có thể nhập cả hai loại trong cùng một đăng ký; bấm từng tab để nhập.${d.nopTab==='rowsK'?' Tờ lẻ không đủ bó (nếu đã được NHNN KV9 chấp thuận trước), ghi rõ số tờ và mệnh giá ở ô <b>Ghi chú</b>.':''}</p>
+ <div ${d.nopTab==='rows'?'':'hidden'}>${denomTable('rows',DENOMS)}</div><div ${d.nopTab==='rowsK'?'':'hidden'}>${denomTable('rowsK',DENOMS)}</div>`:
+ `<h3>${d.type==='doi'?'Mệnh giá nộp vào':'Số lượng theo mệnh giá'}</h3><p class="mut small">Nhập <b>số bó</b> (1 bó = 1.000 tờ). Hệ thống tự tính thành tiền.</p>${denomTable('rows',DENOMS)}`}
+ ${d.type==='rut'?`<div id="rmsg" style="margin-top:8px"></div><p class="small mut" style="margin-top:6px">Quy định cơ cấu: loại 500.000 đ tối đa ${R.max500}% tổng tiền; dưới ${fmt(R.threshold/1e9)} tỷ tối thiểu ${R.minBelow} loại tiền; từ ${fmt(R.threshold/1e9)} tỷ trở lên tối thiểu ${R.minAbove} loại tiền.</p>`:''}</div>
+ ${d.type==='rut'&&d.atmOn?`<div class="card"><h3>Trong đó: nạp tiền máy giao dịch tự động</h3><p class="mut small">Số bó dùng nạp máy ATM, <b>đã nằm trong bảng mệnh giá phía trên</b>; số liệu này để NHNN KV9 tham khảo khi cân đối tiền, không cộng thêm vào tổng.</p>${denomTable('atm',ATM_DENOMS)}<div id="amsg"></div></div>`:''}
+ ${d.type==='doi'?`<div class="card"><h3>Mệnh giá đề nghị nhận</h3>${denomTable('rows2',DENOMS)}<div class="err" id="e2"></div></div>`:''}
+ <div class="card"><div class="lock">${LOCK(false)}<div class="grow small">Khi bấm Gửi, số tiền được niêm phong ngay trên máy của đơn vị. Chỉ ${esc(khoName(u.kho))}, trưởng phòng và chính đơn vị mở được.</div></div>
  <div class="err" id="eall"></div><div class="row" style="margin-top:12px"><button class="btn pri" id="send">Gửi đăng ký</button><button class="btn" id="clr">Làm lại</button></div></div>`;
- document.querySelectorAll('[data-type]').forEach(b=>b.onclick=()=>{d.type=b.dataset.type;touched=true;vNew()});
- const bind=(id,k)=>$(id).oninput=e=>{d[k]=e.target.value;touched=true;if(k==='date')checkDate()};bind('#fd','date');bind('#fn','nguoi');bind('#fc','chucvu');bind('#fg','note');
- $('#fs').onchange=e=>{d.slot=e.target.value;touched=true};
- document.querySelectorAll('[data-den]').forEach(inp=>inp.oninput=()=>{touched=true;const[k,v]=inp.dataset.den.split(':');d[k][v]=Math.max(0,parseInt(inp.value.replace(/\D/g,''))||0);calc(k)});
- calc('rows');if(d.type==='doi')calc('rows2');checkDate();
+ document.querySelectorAll('[data-ntab]').forEach(b=>b.onclick=()=>{d.nopTab=b.dataset.ntab;vNew()});
+ document.querySelectorAll('[data-type]').forEach(b=>b.onclick=()=>{d.type=b.dataset.type;if(d.type!=='rut')d.atmOn=false;touched=true;vNew()});
+ const bind=(id,k)=>$(id).oninput=e=>{d[k]=e.target.value;touched=true};bind('#fn','nguoi');bind('#fc','chucvu');bind('#fg','note');
+ $('#fd').onchange=e=>{d.date=e.target.value;touched=true;checkDate()};$('#fs').onchange=e=>{d.slot=e.target.value;touched=true;checkDate()};
+ if($('#fatm'))$('#fatm').onchange=e=>{d.atmOn=e.target.checked;touched=true;vNew()};
+ document.querySelectorAll('[data-den]').forEach(inp=>inp.oninput=()=>{touched=true;const[k,v]=inp.dataset.den.split(':');let n=parseFloat(inp.value.replace(',','.').replace(/[^\d.]/g,''))||0;n=decAllowed()?Math.round(n*10)/10:Math.floor(n);d[k][v]=Math.max(0,n);calc()});
+ calc();checkDate();updateLockBanner();
  $('#clr').onclick=()=>{draft=blankDraft();touched=false;vNew()};$('#send').onclick=submit}
-function denomTable(k){const d=draft;return`<div class="scroll"><table class="denom"><thead><tr><th>Mệnh giá</th><th>Loại</th><th class="num">Số tờ</th><th>Quy đổi</th><th class="num">Thành tiền (đ)</th></tr></thead><tbody>
- ${DENOMS.map(v=>`<tr><td>${fmt(v)}</td><td class="mut small">${POLY.has(v)?'Polymer':'Cotton'}</td><td style="width:130px"><input inputmode="numeric" aria-label="Số tờ mệnh giá ${fmt(v)}" data-den="${k}:${v}" value="${d[k][v]||''}"></td><td class="small mut" id="q-${k}-${v}"></td><td class="num" id="m-${k}-${v}"></td></tr>`).join('')}</tbody></table></div>
- <div class="total"><span>Tổng cộng<br><span class="small mut" id="w-${k}"></span></span><b id="t-${k}">0 đ</b></div><div class="warnt" id="wb-${k}"></div>`}
-function rowsOf(k){return DENOMS.filter(v=>draft[k][v]>0).map(v=>({d:v,to:draft[k][v]}))}
-function calc(k){const odd=[];DENOMS.forEach(v=>{const t=draft[k][v]||0;$(`#q-${k}-${v}`).textContent=t?bt(t):'';$(`#m-${k}-${v}`).textContent=t?fmt(t*v):'';if(t%1000)odd.push(fmt(v))});
- const tot=sum(rowsOf(k));$('#t-'+k).textContent=fmt(tot)+' đ';$('#w-'+k).textContent=tot?docSo(tot):'';
- $('#wb-'+k).textContent=(draft.type==='nop'&&k==='rows'&&odd.length)?`Lưu ý: mệnh giá ${odd.join(', ')} chưa chẵn bó. Tiền nộp đủ tiêu chuẩn thường giao nguyên bó.`:''}
-function checkDate(){const v=draft.date,lead=S.settings.lead??1,min=addWork(lead);let m='';if(!v)m='Chọn ngày giao dịch.';else if(isWeekend(v))m='Ngày đã chọn là thứ Bảy hoặc Chủ nhật.';else if(v<min)m=`Phải đăng ký trước ít nhất ${lead} ngày làm việc (sớm nhất ${vnDate(min)}).`;$('#ed').textContent=m;return!m}
+function denomTable(k,denoms){const d=draft;return`<div class="scroll"><table class="denom"><thead><tr><th>Mệnh giá</th><th>Loại</th><th class="num">Số bó</th><th class="num">Số tờ</th><th class="num">Thành tiền (đ)</th></tr></thead><tbody>
+ ${denoms.map(v=>`<tr><td>${fmt(v)}</td><td class="mut small">${POLY.has(v)?'Polymer':'Cotton'}</td><td style="width:120px"><input inputmode="decimal" aria-label="Số bó mệnh giá ${fmt(v)}" data-den="${k}:${v}" value="${d[k][v]?String(d[k][v]).replace('.',','):''}"></td><td class="num small mut" id="q-${k}-${v}"></td><td class="num" id="m-${k}-${v}"></td></tr>`).join('')}</tbody></table></div>
+ <div class="total"><span>Cộng<br><span class="small mut" id="w-${k}"></span></span><b id="t-${k}">0 đ</b></div>`}
+function rowsOf(k){const ds=k==='atm'?ATM_DENOMS:DENOMS;return ds.filter(v=>draft[k][v]>0).map(v=>({d:v,to:Math.round(draft[k][v]*1000)}))}
+function ruleErrors(rows){const R=RULES(),tot=sum(rows);if(!tot)return[];const e=[];const p500=sum(rows.filter(r=>r.d===500000))/tot*100;
+ if(p500>R.max500)e.push(`Loại 500.000 đ chiếm ${p500.toLocaleString('vi-VN',{maximumFractionDigits:1})}% tổng tiền, vượt mức tối đa ${R.max500}%.`);
+ const need=tot<R.threshold?R.minBelow:R.minAbove;if(rows.length<need)e.push(`Món ${tot<R.threshold?'dưới':'từ'} ${fmt(R.threshold/1e9)} tỷ cần tối thiểu ${need} loại tiền; hiện có ${rows.length} loại.`);return e}
+function calc(){const d=draft;const ks=['rows',...(d.type==='doi'?['rows2']:[]),...(d.type==='nop'?['rowsK']:[]),...(d.type==='rut'&&d.atmOn?['atm']:[])];
+ ks.forEach(k=>{const ds=k==='atm'?ATM_DENOMS:DENOMS;ds.forEach(v=>{const b=d[k][v]||0;$(`#q-${k}-${v}`).textContent=b?fmt(Math.round(b*1000)):'';$(`#m-${k}-${v}`).textContent=b?fmt(Math.round(b*1000)*v):''});const t=sum(rowsOf(k));$('#t-'+k).textContent=fmt(t)+' đ';$('#w-'+k).textContent=t?docSo(t):''});
+ const all=sum(rowsOf('rows'))+(d.type==='nop'?sum(rowsOf('rowsK')):0);if($('#tt-rows'))$('#tt-rows').textContent=fmt(sum(rowsOf('rows')))+' đ';if($('#tt-rowsK'))$('#tt-rowsK').textContent=fmt(sum(rowsOf('rowsK')))+' đ';if($('#amsg')){const over=ATM_DENOMS.filter(v=>(d.atm[v]||0)>(d.rows[v]||0));$('#amsg').innerHTML=over.length?`<div class="err">Số bó nạp ATM loại ${over.map(fmt).join(', ')} lớn hơn số bó đã đăng ký ở bảng phía trên.</div>`:''}$('#t-all').textContent=fmt(all)+' đ';$('#w-all').textContent=all?docSo(all):'Chưa nhập số bó';
+ if($('#rmsg')){const e=ruleErrors(rowsOf('rows'));$('#rmsg').innerHTML=e.length?e.map(x=>`<div class="err">${esc(x)}</div>`).join(''):(sum(rowsOf('rows'))?'<div class="small" style="color:var(--ok)">Cơ cấu mệnh giá đạt quy định.</div>':'')}}
+function checkDate(){const L=lockInfo();const m=sessionMsg(draft.date,draft.slot,L.locked&&unlockValid());if($('#ed'))$('#ed').textContent=m;return!m}
 function newCode(){const d=new Date(),a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=rnd(4);return`DK-${String(d.getFullYear()).slice(2)}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${[...r].map(x=>a[x%a.length]).join('')}`}
 async function submit(){const d=draft;let ok=checkDate();$('#en').textContent='';$('#eall').textContent='';if($('#e2'))$('#e2').textContent='';
  if(!d.nguoi.trim()){$('#en').textContent='Nhập họ tên người giao nhận.';ok=false}
- const rows=rowsOf('rows');if(!rows.length){$('#eall').textContent='Nhập số tờ cho ít nhất một mệnh giá.';ok=false}
+ const rows=rowsOf('rows'),atm=d.type==='rut'&&d.atmOn?rowsOf('atm'):[],rowsK=d.type==='nop'?rowsOf('rowsK'):[];
+ if(!rows.length&&!rowsK.length){$('#eall').textContent='Nhập số bó cho ít nhất một mệnh giá.';ok=false}
+ if(atm.length&&ATM_DENOMS.some(v=>(d.atm[v]||0)>(d.rows[v]||0))){$('#eall').textContent='Số bó nạp ATM không được lớn hơn số bó đã đăng ký cùng loại.';ok=false}
+ if(d.type==='rut'&&rows.length&&ruleErrors(rows).length){$('#eall').textContent='Cơ cấu mệnh giá chưa đạt quy định (xem thông báo đỏ dưới bảng).';ok=false}
  let rows2=null;if(d.type==='doi'){rows2=rowsOf('rows2');if(!rows2.length||sum(rows2)!==sum(rows)){$('#e2').textContent='Tổng tiền đề nghị nhận phải bằng tổng tiền nộp vào.';ok=false}}
- const u=S.units.find(x=>x.id===user.unit);const rec=[u.id,u.kho,'TP','TH'];const miss=rec.filter(h=>!S.pub[h]);
- if(miss.length){$('#eall').textContent='Chưa gửi được: '+miss.map(holderName).join(', ')+' chưa khởi tạo chìa khóa. Vui lòng báo Phòng Tiền tệ – Kho quỹ.';ok=false}
+ const L=lockInfo(),uv=unlockValid(),late=L.locked&&uv;if(L.locked&&!uv){$('#eall').textContent=`Đang trong giờ khóa đăng ký (đến ${L.until}). Vui lòng gọi điện cho phụ trách địa bàn để được mở khóa.`;ok=false}
+ const u=S.units.find(x=>x.id===user.unit);const sk=staffKeys(u.kho);const rec=[u.id,'TP',...sk];const miss=[u.id,'TP'].filter(h=>!S.pub[h]).map(holderName);if(!sk.length)miss.push('cán bộ '+khoName(u.kho));
+ if(miss.length){$('#eall').textContent='Chưa gửi được: '+miss.join(', ')+' chưa khởi tạo chìa khóa. Vui lòng báo Phòng Tiền tệ – Kho quỹ.';ok=false}
  if(!ok){toast('Vui lòng kiểm tra các mục báo lỗi');return}
- const btn=$('#send');btn.disabled=true;btn.textContent='Đang niêm phong và gửi…';
- try{const p={rows,total:sum(rows)};if(rows2){p.rows2=rows2;p.total2=sum(rows2)}
-  const ref=FB.doc(COL('regs'));const r={code:newCode(),unit:u.id,kho:u.kho,type:d.type,date:d.date,slot:d.slot,nguoi:d.nguoi.trim(),chucvu:d.chucvu.trim(),note:d.note.trim(),status:'cho',adj:null,reason:'',created:nowIso(),hist:[{at:nowIso(),by:u.name,act:'Gửi đăng ký'}],enc:await seal(p,rec)};
-  await FB.setDoc(ref,r);draft=null;touched=false;tab='mine';renderApp();toast(`Đã gửi ${r.code}. Số tiền đã được niêm phong.`)}catch(x){toast(errVN(x));btn.disabled=false;btn.textContent='Gửi đăng ký'}}
+ const btn=$('#send');btn.disabled=true;btn.dataset.busy='1';btn.textContent='Đang niêm phong và gửi…';
+ try{const p={rows,total:sum(rows)+sum(rowsK)};if(rowsK.length)p.rowsK=rowsK;if(atm.length)p.atm=atm;if(rows2){p.rows2=rows2;p.total2=sum(rows2)}
+  const ref=FB.doc(COL('regs'));const r={code:newCode(),unit:u.id,kho:u.kho,type:d.type,date:d.date,slot:d.slot,nguoi:d.nguoi.trim(),chucvu:d.chucvu.trim(),note:d.note.trim(),atm:atm.length>0,late,lateId:late?S.unlock.lateId:'',status:'cho',adj:null,reason:'',created:nowIso(),hist:[{at:nowIso(),by:u.name,act:late?'Gửi đăng ký (đăng ký trễ, đã được mở khóa)':'Gửi đăng ký'}],enc:await seal(p,rec)};
+  if(late){const w=FB.writeBatch(db);w.set(ref,r);w.update(D('unlocks',u.id),{used:true});w.update(D('lates',S.unlock.lateId),{used:true,code:r.code,usedAt:nowIso()});await w.commit()}else await FB.setDoc(ref,r);
+  draft=null;touched=false;tab='mine';renderApp();toast(`Đã gửi ${r.code}. Số tiền đã được niêm phong.`)}catch(x){const lk=(x?.code||'').includes('permission')&&lockInfo().locked;toast(lk?'Đang trong giờ khóa đăng ký; vui lòng liên hệ phụ trách địa bàn.':errVN(x));delete btn.dataset.busy;btn.disabled=false;btn.textContent='Gửi đăng ký'}}
 
 /* ---------- danh sách ---------- */
-function vList(pre,queue){const all=user.role==='tp'||user.role==='th';
+const BULKABLE=['cho','dieuchinh','xacnhan'];
+function vList(pre,queue){const all=user.role==='tp';const bulk=user.role==='tp'||user.role==='kho'||user.role==='pt';
  const list=visible().filter(pre).filter(r=>(!flt.st||r.status===flt.st)&&(!flt.kho||r.kho===flt.kho)&&(!flt.ty||r.type===flt.ty)).sort((a,b)=>effDate(b).localeCompare(effDate(a))||b.created.localeCompare(a.created));
  const op=!!unlocked[holder()];
  $('#main').insertAdjacentHTML('beforeend',`${op||!S.pub[holder()]?'':`<div class="card">${lockBox()}</div>`}<div class="card"><div class="row" style="margin-bottom:10px">
- ${queue?'':`<div class="grow"><label for="f1">Trạng thái</label><select id="f1"><option value="">Tất cả</option>${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${flt.st===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>`}
  ${all?`<div class="grow"><label for="f2">Kho</label><select id="f2"><option value="">Cả 4 kho</option>${S.khos.map(k=>`<option value="${k.id}" ${flt.kho===k.id?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}
- <div class="grow"><label for="f3">Loại giao dịch</label><select id="f3"><option value="">Tất cả</option>${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${flt.ty===k?'selected':''}>${v[0]}</option>`).join('')}</select></div></div>
- ${list.length?`<table class="stack"><thead><tr><th>Mã</th><th>Đơn vị</th><th>Loại</th><th>Ngày, buổi</th>${all?'<th>Kho</th>':''}<th class="num">Số tiền</th><th>Trạng thái</th></tr></thead><tbody>
- ${list.map(r=>`<tr class="click" data-id="${esc(r.id)}"><td>${esc(r.code)}</td><td>${esc(unitName(r.unit))}</td><td>${TYPES[r.type]?.[0]||''}</td><td><span style="white-space:nowrap">${dow(effDate(r))} ${vnDate(effDate(r))}</span><br><span class="small mut">${esc(String(effSlot(r)).split(' (')[0])}</span></td>${all?`<td>${esc(khoName(r.kho))}</td>`:''}<td class="num" data-amt="${esc(r.id)}">${op?'…':LOCK(false)}</td><td>${pill(r.status)}</td></tr>`).join('')}</tbody></table>`:`<p class="mut">Không có đăng ký nào${queue?' đang chờ xử lý':''}.</p>`}
+ <div class="grow"><label for="f3">Loại giao dịch</label><select id="f3"><option value="">Tất cả</option>${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${flt.ty===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>
+ ${queue?'':`<div class="grow"><label for="f1">Trạng thái</label><select id="f1"><option value="">Tất cả</option>${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${flt.st===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>`}</div>
+ ${bulk&&list.some(r=>canAct(r)&&BULKABLE.includes(r.status))?`<div class="row" id="bbar" style="margin-bottom:10px;padding:10px;border-radius:10px;background:var(--accbg)"><span class="grow small" id="bcnt">Tích chọn các đăng ký để xử lý cùng lúc.</span><button class="btn sm pri" id="bok2" disabled>Xác nhận các mục đã chọn</button><button class="btn sm" id="bdone" disabled>Đã giao nhận xong</button></div>`:''}
+ ${list.length?`<table class="stack"><thead><tr>${bulk?'<th><input type="checkbox" id="sa" aria-label="Chọn tất cả" style="width:20px;min-height:20px"></th>':''}<th>Mã</th><th>Đơn vị</th><th>Loại</th><th>Ngày, buổi</th>${all?'<th>Kho</th>':''}<th class="num">Số tiền</th><th>Trạng thái</th></tr></thead><tbody>
+ ${list.map(r=>`<tr class="click" data-id="${esc(r.id)}">${bulk?`<td>${canAct(r)&&BULKABLE.includes(r.status)?`<input type="checkbox" data-sel="${esc(r.id)}" aria-label="Chọn ${esc(r.code)}" style="width:20px;min-height:20px">`:''}</td>`:''}<td>${esc(r.code)}</td><td>${esc(unitName(r.unit))}</td><td>${TYPES[r.type]?.[0]||''}${r.atm?' <span class="pill p-info">ATM</span>':''}${r.late?' <span class="pill p-warn">Trễ</span>':''}</td><td><span style="white-space:nowrap">${dow(effDate(r))} ${vnDate(effDate(r))}</span><br><span class="small mut">${esc(String(effSlot(r)).split(' (')[0])}</span></td>${all?`<td>${esc(khoName(r.kho))}</td>`:''}<td class="num" data-amt="${esc(r.id)}">${op?'…':LOCK(false)}</td><td>${pill(r.status)}</td></tr>`).join('')}</tbody></table>`:`<p class="mut">Không có đăng ký nào${queue?' đang chờ xử lý':''}.</p>`}
  ${all?`<div class="row" style="margin-top:12px"><button class="btn sm" id="cp">Sao chép danh sách (dán vào Excel)</button><button class="btn sm" id="csv">Tải file CSV</button></div>`:''}</div>`);
  const f=(id,k)=>{const e=$(id);if(e)e.onchange=()=>{flt[k]=e.value;renderApp()}};f('#f1','st');f('#f2','kho');f('#f3','ty');
- document.querySelectorAll('[data-id]').forEach(t=>t.onclick=()=>detail(t.dataset.id));bindUnlock();
+ document.querySelectorAll('[data-id]').forEach(t=>t.onclick=e=>{if(e.target.closest('[data-sel],#sa'))return;detail(t.dataset.id)});bindUnlock();
+ if($('#bbar')){const sels=()=>[...document.querySelectorAll('[data-sel]:checked')].map(c=>S.recs.find(r=>r.id===c.dataset.sel)).filter(Boolean);
+  const upd=()=>{const x=sels();const a=x.filter(r=>r.status==='cho'||r.status==='dieuchinh').length,d=x.filter(r=>r.status==='xacnhan'||r.status==='dieuchinh').length;$('#bcnt').textContent=x.length?`Đã chọn ${x.length} đăng ký`:'Tích chọn các đăng ký để xử lý cùng lúc.';$('#bok2').disabled=!a;$('#bok2').textContent=a?`Xác nhận ${a} đăng ký`:'Xác nhận các mục đã chọn';$('#bdone').disabled=!d;$('#bdone').textContent=d?`Đã giao nhận xong (${d})`:'Đã giao nhận xong'};
+  document.querySelectorAll('[data-sel]').forEach(c=>c.onchange=()=>{if($('#sa'))$('#sa').checked=[...document.querySelectorAll('[data-sel]')].every(x=>x.checked);upd()});
+  if($('#sa'))$('#sa').onchange=e=>{document.querySelectorAll('[data-sel]').forEach(c=>c.checked=e.target.checked);upd()};
+  const run=async(kind)=>{const x=sels().filter(r=>kind==='ok'?(r.status==='cho'||r.status==='dieuchinh'):(r.status==='xacnhan'||r.status==='dieuchinh'));if(!x.length)return;
+   confirmBox(kind==='ok'?`Xác nhận ${x.length} đăng ký?`:`Ghi nhận đã giao nhận xong ${x.length} đăng ký?`,x.map(r=>r.code+' · '+unitName(r.unit)).join('; '),async()=>{
+    for(let i=0;i<x.length;i+=400){const w=FB.writeBatch(db);x.slice(i,i+400).forEach(r=>w.update(D('regs',r.id),{status:kind==='ok'?'xacnhan':'hoanthanh',hist:[...(r.hist||[]),{at:nowIso(),by:user.name||user.email,act:kind==='ok'?'Xác nhận lịch (duyệt nhiều)':'Đã giao nhận xong (duyệt nhiều)'}]}));await w.commit()}
+    toast(`Đã cập nhật ${x.length} đăng ký`)})};
+  $('#bok2').onclick=()=>run('ok');$('#bdone').onclick=()=>run('done')}
  if(op)list.forEach(async r=>{const p=await openRec(r).catch(()=>null);const c=document.querySelector(`[data-amt="${CSS.escape(r.id)}"]`);if(c)c.textContent=p?ty(p.total):'—'});
  if($('#cp'))$('#cp').onclick=()=>exportList(list,'copy');if($('#csv'))$('#csv').onclick=()=>exportList(list,'csv')}
 async function exportList(list,how){const op=!!unlocked[holder()];const sep=how==='csv'?',':'\t';const q=v=>how==='csv'?`"${String(v).replace(/"/g,'""')}"`:String(v).replace(/\t|\n/g,' ');
@@ -315,7 +372,7 @@ async function exportList(list,how){const op=!!unlocked[holder()];const sep=how=
  try{await navigator.clipboard.writeText(txt);toast(`Đã sao chép ${list.length} dòng. Mở Excel và dán (Ctrl+V).`)}catch(e){toast('Trình duyệt chặn sao chép; hãy dùng nút Tải file CSV.')}}
 
 /* ---------- chi tiết và xử lý ---------- */
-async function detail(id){const r=S.recs.find(x=>x.id===id);if(!r)return;const p=await openRec(r).catch(()=>null);const act=canAct(r)&&!['tuchoi','hoanthanh','huy'].includes(r.status);
+async function detail(id){const r=S.recs.find(x=>x.id===id);if(!r)return;const p=await openRec(r).catch(()=>null);const al=p?await openAlloc(r).catch(()=>null):null;const act=canAct(r)&&!['tuchoi','hoanthanh','huy'].includes(r.status);
  const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" role="dialog" aria-label="Chi tiết ${esc(r.code)}">
  <div class="row"><h2 class="grow">${esc(r.code)} · ${TYPES[r.type][0]}</h2>${pill(r.status)}<button class="btn sm no-print" data-x>Đóng</button></div>
  <table style="margin-top:10px"><tbody><tr><th>Đơn vị</th><td>${esc(unitName(r.unit))}</td></tr><tr><th>Kho tiếp nhận</th><td>${esc(khoName(r.kho))}</td></tr>
@@ -323,15 +380,20 @@ async function detail(id){const r=S.recs.find(x=>x.id===id);if(!r)return;const p
  ${r.adj?`<tr><th>Lịch điều chỉnh</th><td><b>${dow(r.adj.date)} ${vnDate(r.adj.date)} · ${esc(r.adj.slot)}</b><br><span class="small mut">${esc(r.adj.why)}</span></td></tr>`:''}
  ${r.reason?`<tr><th>Lý do từ chối</th><td>${esc(r.reason)}</td></tr>`:''}
  <tr><th>Người giao nhận</th><td>${esc(r.nguoi)}${r.chucvu?' · '+esc(r.chucvu):''}</td></tr>${r.note?`<tr><th>Ghi chú</th><td>${esc(r.note)}</td></tr>`:''}</tbody></table>
- <h3 style="margin:16px 0 8px">Số tiền</h3>${p?amtTable(p.rows,r.type==='doi'?'Nộp vào':'')+(p.rows2?amtTable(p.rows2,'Đề nghị nhận'):''):lockBox()+`<p class="small mut" style="margin-top:8px">Trên máy chủ chỉ lưu chuỗi đã niêm phong: <code class="ct">${esc(r.enc.ct.slice(0,56))}…</code></p>`}
+ <h3 style="margin:16px 0 8px">Số tiền</h3>${p?amtAll(r,p)+(allocable(r)&&user.role!=='unit'?allocBox(r,p,al):''):lockBox()+`<p class="small mut" style="margin-top:8px">Trên máy chủ chỉ lưu chuỗi đã niêm phong: <code class="ct">${esc(r.enc.ct.slice(0,56))}…</code></p>`}
  ${act?actBox(r,!!p):''}
  ${user.role==='unit'&&r.status==='cho'?`<div class="row no-print" style="margin-top:12px"><button class="btn bad" data-cancel>Hủy đăng ký</button></div>`:''}
  <h3 style="margin:16px 0 6px">Lịch sử xử lý</h3><ul class="hist">${(r.hist||[]).map(h=>`<li><span class="mut">${new Date(h.at).toLocaleString('vi-VN')}</span> · ${esc(h.by)}: ${esc(h.act)}</li>`).join('')}</ul>
  <div class="row no-print" style="margin-top:12px">${p?'<button class="btn" data-print>Xem bản in giấy đăng ký</button>':''}</div></div>`;
  document.body.appendChild(m);const close=()=>closeModal(m);
  m.onclick=e=>{if(e.target===m)close()};m.querySelector('[data-x]').onclick=close;bindUnlock(m);
- const pb=m.querySelector('[data-print]');if(pb)pb.onclick=()=>{m.remove();printView(r,p)};
+ const pb=m.querySelector('[data-print]');if(pb)pb.onclick=()=>{m.remove();printView(r,p,al)};
  const H=act=>[...(r.hist||[]),{at:nowIso(),by:user.name||user.email,act}];
+ const readAl=()=>{const o={};m.querySelectorAll('[data-al]').forEach(i=>{const[dv,f]=i.dataset.al.split(':');const n=Math.max(0,Math.floor(parseFloat(i.value.replace(',','.'))||0));if(n){o[dv]=o[dv]||{};o[dv][f]=n}});return o};
+ m.querySelectorAll('[data-al]').forEach(i=>i.oninput=()=>{const o=readAl();const rows=r.type==='doi'?p.rows2:p.rows;let all=0;rows.forEach(x=>{const q=alBo(o,x.d),df=q-boOf(x.to);all+=q;m.querySelector('#alq-'+x.d).textContent=fmtBo(q);m.querySelector('#ald-'+x.d).innerHTML=df===0?'<span class="pill p-ok">Khớp</span>':`<span class="pill ${df<0?'p-warn':'p-info'}">${df>0?'+':''}${fmtBo(df)}</span>`});
+  AL_F.forEach(([f])=>m.querySelector('#alt-'+f).textContent=fmt(rows.reduce((s,x)=>s+((o[x.d]||{})[f]||0),0)));m.querySelector('#alq-all').textContent=fmtBo(all)});
+ const sv=m.querySelector('[data-alsave]');if(sv)sv.onclick=async()=>{const o={};m.querySelectorAll('[data-al]').forEach(i=>{const[dv,f]=i.dataset.al.split(':');const n=Math.max(0,Math.floor(parseFloat(i.value.replace(',','.'))||0));if(n){o[dv]=o[dv]||{};o[dv][f]=n}});
+  sv.disabled=true;sv.textContent='Đang lưu…';try{await FB.updateDoc(D('regs',r.id),{alloc:await sealExtra(r,o),hist:H('Cập nhật cân đối tiền cũ, tiền mới')});closeModal(m);toast('Đã lưu cân đối')}catch(x){toast(errVN(x));sv.disabled=false;sv.textContent='Lưu cân đối'}};
  const upd=async patch=>{try{await FB.updateDoc(D('regs',r.id),patch);close();toast('Đã cập nhật '+r.code)}catch(x){toast(errVN(x))}};
  const cb=m.querySelector('[data-cancel]');if(cb)cb.onclick=()=>upd({status:'huy',hist:H('Hủy đăng ký')});
  m.querySelectorAll('[data-act]').forEach(b=>b.onclick=async()=>{const a=b.dataset.act,note=m.querySelector('#an')?.value.trim()||'',er=m.querySelector('#ae');er.textContent='';
@@ -341,30 +403,46 @@ async function detail(id){const r=S.recs.find(x=>x.id===id);if(!r)return;const p
   if(a==='no'){if(!note){er.textContent='Ghi lý do từ chối.';return}return upd({status:'tuchoi',reason:note,hist:H('Từ chối: '+note)})}
   if(a==='mv'){const nk=m.querySelector('#ak').value;if(nk===r.kho){er.textContent='Chọn kho khác với kho hiện tại.';return}if(!p){er.textContent='Mở khóa số tiền trước để niêm phong lại cho kho mới.';return}if(!S.pub[nk]){er.textContent=khoName(nk)+' chưa khởi tạo chìa khóa.';return}
    const raw=await rawOf(r);const old=r.kho;return upd({kho:nk,['enc.k.'+old]:FB.deleteField(),['enc.k.'+nk]:await wrapFor(raw,S.pub[nk]),hist:H(`Chuyển từ ${khoName(old)} sang ${khoName(nk)}${note?': '+note:''}`)})}})}
-function amtTable(rows,cap){return`${cap?`<p class="small" style="margin:8px 0 4px"><b>${cap}</b></p>`:''}<table><thead><tr><th>Mệnh giá</th><th class="num">Số tờ</th><th>Quy đổi</th><th class="num">Thành tiền (đ)</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${fmt(x.d)}</td><td class="num">${fmt(x.to)}</td><td class="small mut">${bt(x.to)}</td><td class="num">${fmt(x.d*x.to)}</td></tr>`).join('')}</tbody></table>
- <div class="total"><span>Tổng cộng<br><span class="small mut">${docSo(sum(rows))}</span></span><b>${fmt(sum(rows))} đ</b></div>`}
+const AL_F=[['boCu','Bó tiền cũ'],['baoCu','Bao tiền cũ'],['boMoi','Bó tiền mới'],['baoMoi','Bao tiền mới']];
+const allocable=r=>r.type==='rut'||r.type==='doi';
+async function sealExtra(r,obj){const sk=staffKeys(r.kho);if(!sk.length)throw new Error('Kho chưa có cán bộ khởi tạo chìa khóa');return seal(obj,['TP',...sk])}
+async function openAlloc(r){if(!r.alloc||user.role==='unit')return null;let raw;if(r.alloc.k){const h=holder();if(!unlocked[h]||!r.alloc.k[h])return null;raw=await unwrapWith(r.alloc.k[h],unlocked[h])}else{raw=await rawOf(r);if(!raw)return null}const ck=await C.importKey('raw',raw,'AES-GCM',false,['decrypt']);return JSON.parse(TD.decode(await C.decrypt({name:'AES-GCM',iv:unb64(r.alloc.iv)},ck,unb64(r.alloc.ct))))}
+const BO_PER_BAO=20;
+const alBo=(a,d)=>{const x=a[d]||{};return(x.boCu||0)+BO_PER_BAO*(x.baoCu||0)+(x.boMoi||0)+BO_PER_BAO*(x.baoMoi||0)};
+function allocBox(r,p,a){const rows=r.type==='doi'?p.rows2:p.rows;if(!rows||!rows.length)return'';a=a||{};const edit=canAlloc(r)&&!['tuchoi','huy','hoanthanh'].includes(r.status);
+ const tot=f=>rows.reduce((s,x)=>s+((a[x.d]||{})[f]||0),0);const diffCell=x=>{const q=alBo(a,x.d),req=boOf(x.to),df=q-req;return`<td class="num" id="alq-${x.d}">${fmtBo(q)}</td><td class="num" id="ald-${x.d}">${!r.alloc&&!q?'':df===0?'<span class="pill p-ok">Khớp</span>':`<span class="pill ${df<0?'p-warn':'p-info'}">${df>0?'+':''}${fmtBo(df)}</span>`}</td>`};
+ return`<div class="card" style="margin-top:14px;border-color:var(--acc)"><h3>Cân đối tiền cũ – tiền mới của NHNN KV9</h3><p class="small mut">${edit?`Công chức tổng hợp (hoặc phụ trách kho) nhập số bó, số bao tiền cũ và tiền mới cho từng loại tiền (1 bao = ${BO_PER_BAO} bó), rồi bấm Lưu. Cột "Chênh lệch" so với số bó TCTD đề nghị.`:'Do NHNN KV9 nhập khi cân đối tiền.'}${!r.alloc&&!edit?' Chưa có số liệu.':''}</p>
+ <div class="scroll"><table class="denom"><thead><tr><th>Mệnh giá</th><th class="num">TCTD đề nghị (bó)</th>${AL_F.map(f=>`<th class="num">${f[1]}</th>`).join('')}<th class="num">Quy ra bó</th><th class="num">Chênh lệch</th></tr></thead><tbody>
+ ${rows.map(x=>`<tr><td>${fmt(x.d)}</td><td class="num"><b>${fmtBo(boOf(x.to))}</b></td>${AL_F.map(([f,l])=>`<td class="num" style="min-width:84px">${edit?`<input inputmode="numeric" data-al="${x.d}:${f}" aria-label="${l} loại ${fmt(x.d)}" value="${(a[x.d]||{})[f]||''}">`:fmt((a[x.d]||{})[f]||0)}</td>`).join('')}${diffCell(x)}</tr>`).join('')}
+ <tr><td><b>Cộng</b></td><td class="num"><b>${fmtBo(rows.reduce((s,x)=>s+boOf(x.to),0))}</b></td>${AL_F.map(([f])=>`<td class="num"><b id="alt-${f}">${fmt(tot(f))}</b></td>`).join('')}<td class="num"><b id="alq-all">${fmtBo(rows.reduce((s,x)=>s+alBo(a,x.d),0))}</b></td><td></td></tr></tbody></table></div>
+ ${edit?'<div class="row no-print" style="margin-top:10px"><button class="btn pri" data-alsave>Lưu cân đối</button></div>':''}</div>`}
+function allocPrint(r,p,a){const rows=r.type==='doi'?p.rows2:p.rows;if(!rows||!rows.length)return'';
+ return`<p style="margin-top:14px"><b>Cân đối tiền cũ – tiền mới của NHNN KV9</b> (1 bao = ${BO_PER_BAO} bó)</p><table style="width:100%;border-collapse:collapse"><thead><tr><th>Mệnh giá</th><th>Đề nghị (bó)</th>${AL_F.map(f=>`<th>${f[1]}</th>`).join('')}<th>Quy ra bó</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${fmt(x.d)}</td><td style="text-align:right">${fmtBo(boOf(x.to))}</td>${AL_F.map(([f])=>`<td style="text-align:right">${fmt((a[x.d]||{})[f]||0)}</td>`).join('')}<td style="text-align:right">${fmtBo(alBo(a,x.d))}</td></tr>`).join('')}</tbody></table>`}
+function amtTable(rows,cap){if(!rows||!rows.length)return'';return`${cap?`<p class="small" style="margin:10px 0 4px"><b>${cap}</b></p>`:''}<table><thead><tr><th>Mệnh giá</th><th class="num">Số bó</th><th class="num">Số tờ</th><th class="num">Thành tiền (đ)</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${fmt(x.d)}</td><td class="num">${fmtBo(boOf(x.to))}</td><td class="num small mut">${fmt(x.to)}</td><td class="num">${fmt(x.d*x.to)}</td></tr>`).join('')}</tbody></table>
+ <div class="total"><span>Cộng<br><span class="small mut">${docSo(sum(rows))}</span></span><b>${fmt(sum(rows))} đ</b></div>`}
+function amtAll(r,p){const nopBoth=r.type==='nop'&&p.rowsK;return amtTable(p.rows,r.type==='doi'?'Nộp vào':nopBoth?'Tiền đủ tiêu chuẩn lưu thông':'')+amtTable(p.rowsK,'Tiền không đủ tiêu chuẩn lưu thông (KĐTCLT)')+(nopBoth&&p.rows.length?`<div class="total" style="margin-top:10px;border:2px solid var(--acc)"><span><b>Tổng tiền nộp</b><br><span class="small mut">${docSo(p.total)}</span></span><b>${fmt(p.total)} đ</b></div>`:'')+amtTable(p.atm,'Trong đó: nạp tiền máy ATM (tham khảo, đã gồm trong tổng)')+amtTable(p.rows2,'Đề nghị nhận')}
 function actBox(r,op){return`<div class="card no-print" style="margin-top:16px;background:var(--accbg)"><h3>Xử lý đăng ký</h3>
- <div class="grid" style="margin-top:8px"><div><label for="ad">Ngày mới (nếu điều chỉnh)</label><input type="date" id="ad" value="${effDate(r)}"></div><div><label for="as">Buổi mới</label><select id="as">${SLOTS.map(s=>`<option ${s===effSlot(r)?'selected':''}>${s}</option>`).join('')}</select></div>
- ${user.role==='tp'?`<div><label for="ak">Chuyển sang kho</label><select id="ak">${S.khos.map(k=>`<option value="${k.id}" ${k.id===r.kho?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}</div>
+ <div class="grid" style="margin-top:8px"><div><label for="ad">Ngày mới (nếu điều chỉnh)</label>${dateSelect('ad',effDate(r),dstr(new Date()))}</div><div><label for="as">Buổi mới</label><select id="as">${SLOTS.map(s=>`<option ${s===effSlot(r)?'selected':''}>${s}</option>`).join('')}</select></div>
+</div>
  <label for="an" style="margin-top:8px">Ghi chú hoặc lý do</label><input id="an" placeholder="Bắt buộc khi điều chỉnh hoặc từ chối"><div class="err" id="ae"></div>
- <div class="row" style="margin-top:10px">${r.status==='cho'||r.status==='dieuchinh'?'<button class="btn pri" data-act="ok">Xác nhận</button>':''}${r.status!=='cho'?'<button class="btn" data-act="done">Đã giao nhận xong</button>':''}<button class="btn" data-act="adj">Điều chỉnh lịch</button>${user.role==='tp'?'<button class="btn" data-act="mv">Chuyển kho</button>':''}<button class="btn bad" data-act="no">Từ chối</button></div>
- ${user.role==='tp'&&!op?'<p class="small mut">Chuyển kho cần mở khóa số tiền để niêm phong lại cho kho mới.</p>':''}</div>`}
+ <div class="row" style="margin-top:10px">${r.status==='cho'||r.status==='dieuchinh'?'<button class="btn pri" data-act="ok">Xác nhận</button>':''}${r.status!=='cho'?'<button class="btn" data-act="done">Đã giao nhận xong</button>':''}<button class="btn" data-act="adj">Điều chỉnh lịch</button><button class="btn bad" data-act="no">Từ chối</button></div>
+</div>`}
 
 /* ---------- bản in ---------- */
-function printView(r,p){const uname=unitName(r.unit);const m=document.createElement('div');m.className='modal';
- const tb=(rows,cap)=>`${cap?`<p><b>${cap}</b></p>`:''}<table style="width:100%;border-collapse:collapse"><thead><tr><th>STT</th><th>Mệnh giá</th><th>Số tờ</th><th>Số bó, thếp</th><th>Thành tiền (đồng)</th></tr></thead><tbody>${rows.map((x,i)=>`<tr><td class="c">${i+1}</td><td>${fmt(x.d)}</td><td style="text-align:right">${fmt(x.to)}</td><td>${bt(x.to)}</td><td style="text-align:right">${fmt(x.d*x.to)}</td></tr>`).join('')}<tr><td colspan="4" class="c"><b>Tổng cộng</b></td><td style="text-align:right"><b>${fmt(sum(rows))}</b></td></tr></tbody></table><p><i>Bằng chữ: ${docSo(sum(rows))}.</i></p>`;
+function printView(r,p,a){const uname=unitName(r.unit);const m=document.createElement('div');m.className='modal';
+ const tb=(rows,cap)=>!rows||!rows.length?'':`${cap?`<p><b>${cap}</b></p>`:''}<table style="width:100%;border-collapse:collapse"><thead><tr><th>STT</th><th>Mệnh giá</th><th>Số bó</th><th>Số tờ</th><th>Thành tiền (đồng)</th></tr></thead><tbody>${rows.map((x,i)=>`<tr><td class="c">${i+1}</td><td>${fmt(x.d)}</td><td style="text-align:right">${fmtBo(boOf(x.to))}</td><td style="text-align:right">${fmt(x.to)}</td><td style="text-align:right">${fmt(x.d*x.to)}</td></tr>`).join('')}<tr><td colspan="4" class="c"><b>Cộng</b></td><td style="text-align:right"><b>${fmt(sum(rows))}</b></td></tr></tbody></table><p><i>Bằng chữ: ${docSo(sum(rows))}.</i></p>`;
  m.innerHTML=`<div class="box"><div class="row no-print" style="margin-bottom:12px"><h2 class="grow">Bản in ${esc(r.code)}</h2><button class="btn pri" data-p>In hoặc lưu PDF</button><button class="btn" data-x>Đóng</button></div>
  <div class="doc"><table style="width:100%;border:0"><tr><td style="border:0;width:45%" class="c"><b>${esc(uname.toUpperCase())}</b><br>Số: ${esc(r.code)}</td><td style="border:0" class="c"><b>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</b><br><b><u>Độc lập – Tự do – Hạnh phúc</u></b></td></tr></table>
  <p class="c" style="margin-top:18px"><b>GIẤY ĐĂNG KÝ ${TYPES[r.type][0].toUpperCase()}</b></p><p class="c">Kính gửi: Ngân hàng Nhà nước Khu vực 9 – ${esc(khoName(r.kho))}</p>
  <p>${esc(uname)} đăng ký ${TYPES[r.type][0].toLowerCase()} vào ${esc(effSlot(r).toLowerCase())}, ngày ${vnDate(effDate(r))}, cụ thể như sau:</p>
- ${tb(p.rows,r.type==='doi'?'1. Mệnh giá nộp vào':'')}${p.rows2?tb(p.rows2,'2. Mệnh giá đề nghị nhận'):''}
+ ${tb(p.rows,r.type==='doi'?'1. Mệnh giá nộp vào':r.type==='nop'&&p.rowsK?'1. Tiền đủ tiêu chuẩn lưu thông':'')}${tb(p.rowsK,(p.rows&&p.rows.length?'2. ':'')+'Tiền không đủ tiêu chuẩn lưu thông')}${r.type==='nop'&&p.rowsK&&p.rows.length?`<p><b>Tổng tiền nộp: ${fmt(p.total)} đồng</b> (<i>${docSo(p.total)}</i>).</p>`:''}${tb(p.atm,'Trong đó: nạp tiền máy giao dịch tự động (tham khảo)')}${tb(p.rows2,'2. Mệnh giá đề nghị nhận')}${a?allocPrint(r,p,a):''}
  <p>Người giao nhận: ${esc(r.nguoi)}${r.chucvu?', chức vụ: '+esc(r.chucvu):''}.</p>${r.note?`<p>Ghi chú: ${esc(r.note)}</p>`:''}<p>Trạng thái: ${STATUS[r.status][0]}.</p>
  <table style="width:100%;margin-top:24px"><tr><td style="border:0"></td><td style="border:0" class="c"><i>……, ngày …… tháng …… năm ……</i><br><b>ĐẠI DIỆN ĐƠN VỊ</b><br><i>(Ký, ghi rõ họ tên, đóng dấu)</i><br><br><br><br></td></tr></table></div></div>`;
  document.body.appendChild(m);m.querySelector('[data-x]').onclick=()=>closeModal(m);
  m.querySelector('[data-p]').onclick=()=>{document.body.classList.add('printing');window.print();setTimeout(()=>document.body.classList.remove('printing'),500)}}
 
 /* ---------- lịch ---------- */
-function vCal(){const all=user.role==='tp'||user.role==='th';const today=dstr(new Date());
+function vCal(){const all=user.role==='tp';const today=dstr(new Date());
  const list=visible().filter(r=>!['tuchoi','huy','hoanthanh'].includes(r.status)&&effDate(r)>=today&&(!flt.kho||r.kho===flt.kho)).sort((a,b)=>effDate(a).localeCompare(effDate(b))||effSlot(a).localeCompare(effSlot(b)));
  const days=[...new Set(list.map(effDate))];
  $('#main').insertAdjacentHTML('beforeend',`<div class="card">${all?`<div style="max-width:320px;margin-bottom:6px"><label for="f2">Kho</label><select id="f2"><option value="">Cả 4 kho</option>${S.khos.map(k=>`<option value="${k.id}" ${flt.kho===k.id?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}
@@ -373,42 +451,171 @@ function vCal(){const all=user.role==='tp'||user.role==='th';const today=dstr(ne
 
 /* ---------- tổng quan ---------- */
 async function vOv(){const op=!!unlocked[holder()];const today=dstr(new Date());const live=S.recs.filter(r=>!['tuchoi','huy','hoanthanh'].includes(r.status)&&effDate(r)>=today);
- $('#main').insertAdjacentHTML('beforeend',`<div class="kpi">${S.khos.map(k=>{const rs=live.filter(r=>r.kho===k.id);const c=rs.filter(r=>r.status==='cho').length;return`<div class="card"><h3>${esc(k.name)}</h3><div class="big">${c}</div><div class="small mut">đăng ký chờ duyệt · ${rs.length} lịch sắp tới</div><div class="small" style="margin-top:6px" id="kt-${k.id}"></div></div>`}).join('')}</div>
- <div class="card" style="margin-top:16px"><div class="row"><h2 class="grow">Nhu cầu theo mệnh giá</h2><div class="seg" role="group">${[['rut','Rút'],['nop','Nộp'],['kdtlt','KĐTLT']].map(([k,t])=>`<button data-m="${k}" aria-pressed="${ovMetric===k}">${t}</button>`).join('')}</div></div>
+ const KS=user.role==='tp'?S.khos:S.khos.filter(k=>k.id===user.kho);$('#main').insertAdjacentHTML('beforeend',grantCard());bindGrant();$('#main').insertAdjacentHTML('beforeend',`<div class="kpi">${KS.map(k=>{const rs=live.filter(r=>r.kho===k.id);const c=rs.filter(r=>r.status==='cho').length;return`<div class="card"><h3>${esc(k.name)}</h3><div class="big">${c}</div><div class="small mut">đăng ký chờ duyệt · ${rs.length} lịch sắp tới</div><div class="small" style="margin-top:6px" id="kt-${k.id}"></div></div>`}).join('')}</div>
+ <div class="card" style="margin-top:16px"><div class="row"><h2 class="grow">Nhu cầu theo mệnh giá</h2><div class="seg" role="group">${[['rut','Rút'],['nop','Nộp ĐTCLT'],['kdtlt','Nộp KĐTCLT']].map(([k,t])=>`<button data-m="${k}" aria-pressed="${ovMetric===k}">${t}</button>`).join('')}</div></div>
  <p class="small mut">Các lịch từ hôm nay trở đi, chưa từ chối, chưa hủy, chưa hoàn thành; đơn vị tính: triệu đồng.</p><div id="ovt">${op?'<p class="mut">Đang mở niêm phong…</p>':lockBox()}</div></div>`);
  document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{ovMetric=b.dataset.m;renderApp()});bindUnlock();if(!op)return;
  const P=new Map();await Promise.all(live.map(async r=>P.set(r.id,await openRec(r).catch(()=>null))));if(!$('#ovt'))return;
- S.khos.forEach(k=>{const rs=live.filter(r=>r.kho===k.id);const t=x=>rs.filter(r=>r.type===x).reduce((a,r)=>a+(P.get(r.id)?.total||0),0);const e=$('#kt-'+k.id);if(e)e.innerHTML=`Rút <b>${ty(t('rut'))}</b> · Nộp <b>${ty(t('nop'))}</b>`});
- const M={};live.filter(r=>r.type===ovMetric).forEach(r=>(P.get(r.id)?.rows||[]).forEach(x=>{M[x.d]=M[x.d]||{};M[x.d][r.kho]=(M[x.d][r.kho]||0)+x.d*x.to}));
+ KS.forEach(k=>{const rs=live.filter(r=>r.kho===k.id);const t=x=>rs.filter(r=>r.type===x).reduce((a,r)=>a+(P.get(r.id)?.total||0),0);const e=$('#kt-'+k.id);if(e)e.innerHTML=`Rút <b>${ty(t('rut'))}</b> · Nộp <b>${ty(t('nop'))}</b>`});
+ const M={};const src=r=>{const p=P.get(r.id);if(!p)return[];if(ovMetric==='rut')return r.type==='rut'?p.rows||[]:[];if(ovMetric==='nop')return r.type==='nop'?p.rows||[]:[];return r.type==='nop'?p.rowsK||[]:r.type==='kdtlt'?p.rows||[]:[]};live.forEach(r=>src(r).forEach(x=>{M[x.d]=M[x.d]||{};M[x.d][r.kho]=(M[x.d][r.kho]||0)+x.d*x.to}));
  const ds=DENOMS.filter(v=>M[v]);const tr=v=>(v/1e6).toLocaleString('vi-VN',{maximumFractionDigits:1});
- $('#ovt').innerHTML=ds.length?`<div class="scroll"><table><thead><tr><th>Mệnh giá</th>${S.khos.map(k=>`<th class="num">${esc(k.name)}</th>`).join('')}<th class="num">Toàn KV9</th></tr></thead><tbody>
- ${ds.map(v=>`<tr><td>${fmt(v)}</td>${S.khos.map(k=>`<td class="num">${M[v][k.id]?tr(M[v][k.id]):''}</td>`).join('')}<td class="num"><b>${tr(Object.values(M[v]).reduce((a,b)=>a+b,0))}</b></td></tr>`).join('')}
- <tr><td><b>Tổng</b></td>${S.khos.map(k=>`<td class="num"><b>${tr(ds.reduce((a,v)=>a+(M[v][k.id]||0),0))}</b></td>`).join('')}<td class="num"><b>${tr(ds.reduce((a,v)=>a+Object.values(M[v]).reduce((x,y)=>x+y,0),0))}</b></td></tr></tbody></table></div>`:'<p class="mut">Chưa có đăng ký loại này.</p>'}
+ $('#ovt').innerHTML=ds.length?`<div class="scroll"><table><thead><tr><th>Mệnh giá</th>${KS.map(k=>`<th class="num">${esc(k.name)}</th>`).join('')}<th class="num">${user.role==='tp'?'Toàn KV9':'Cộng'}</th></tr></thead><tbody>
+ ${ds.map(v=>`<tr><td>${fmt(v)}</td>${KS.map(k=>`<td class="num">${M[v][k.id]?tr(M[v][k.id]):''}</td>`).join('')}<td class="num"><b>${tr(Object.values(M[v]).reduce((a,b)=>a+b,0))}</b></td></tr>`).join('')}
+ <tr><td><b>Tổng</b></td>${KS.map(k=>`<td class="num"><b>${tr(ds.reduce((a,v)=>a+(M[v][k.id]||0),0))}</b></td>`).join('')}<td class="num"><b>${tr(ds.reduce((a,v)=>a+Object.values(M[v]).reduce((x,y)=>x+y,0),0))}</b></td></tr></tbody></table></div>`:'<p class="mut">Chưa có đăng ký loại này.</p>'}
+
+/* ---------- giờ khóa đăng ký, đăng ký trễ ---------- */
+const LOCKS=[[450,630],[810,960]];           // 7:30–10:30 và 13:30–16:00, ngày làm việc (giờ Việt Nam)
+const SLOT_T=[[450,660],[810,990]];          // giờ bắt đầu, kết thúc của buổi sáng, buổi chiều
+const UNLOCK_MIN=15;                         // mở khóa đăng ký trễ: 1 lần gửi, hiệu lực 15 phút
+const hm=m=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+const vnNow=()=>{const d=new Date(Date.now()+7*3600e3);return{date:d.toISOString().slice(0,10),min:d.getUTCHours()*60+d.getUTCMinutes(),wd:d.getUTCDay()}};
+function lockInfo(){const n=vnNow();if(n.wd===0||n.wd===6)return{locked:false};const w=LOCKS.find(([a,b])=>n.min>=a&&n.min<b);return w?{locked:true,until:hm(w[1])}:{locked:false}}
+const tsMs=t=>!t?0:t.toMillis?t.toMillis():typeof t==='number'?t:(t.seconds?t.seconds*1000:Date.parse(t));
+const unlockValid=()=>{const u=S.unlock;return!!(u&&!u.used&&tsMs(u.until)>Date.now())};
+function sessionMsg(date,slot,late){const n=vnNow();const i=Math.max(0,SLOTS.indexOf(slot));if(!date)return'Chọn ngày giao dịch.';if(isWeekend(date))return'Ngày đã chọn là thứ Bảy hoặc Chủ nhật.';if(date<n.date)return'Ngày đã qua.';
+ if(date===n.date){const[st,en]=SLOT_T[i];if(late?n.min>=en:n.min>=st)return`Buổi ${slot.split(' (')[0].toLowerCase()} hôm nay đã ${late?'kết thúc':'bắt đầu'}; vui lòng chọn buổi sau.`}return''}
+function lockBannerHtml(){const L=lockInfo(),uv=unlockValid(),u=S.units.find(x=>x.id===user.unit);
+ if(uv)return`<div class="lock" style="border-color:var(--info);background:var(--infobg)"><div class="small"><b>Phụ trách địa bàn đã mở khóa đăng ký trễ</b> cho đơn vị, hiệu lực 1 lần gửi đến ${new Date(tsMs(S.unlock.until)).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})}. Đăng ký này được ghi vào danh sách đăng ký trễ.</div></div>`;
+ if(L.locked)return`<div class="lock" style="border-color:var(--warn);background:var(--warnbg)"><div class="small"><b>Đang trong giờ khóa đăng ký (đến ${L.until}).</b> Nếu cần đăng ký trễ, vui lòng gọi điện cho phụ trách địa bàn ${esc(u?khoName(u.kho):'')} để được mở khóa.</div></div>`;
+ return`<p class="small mut">Giờ khóa đăng ký: ${LOCKS.map(([a,b])=>hm(a)+'–'+hm(b)).join(' và ')} các ngày làm việc. Đăng ký trong giờ khóa phải được phụ trách địa bàn mở khóa và sẽ ghi vào danh sách đăng ký trễ.</p>`}
+function updateLockBanner(){const b=$('#lockb');if(!b)return;b.innerHTML=lockBannerHtml();const s=$('#send');if(s&&!s.dataset.busy)s.disabled=lockInfo().locked&&!unlockValid()}
+setInterval(()=>{if(user?.role==='unit'&&tab==='new'){updateLockBanner();if($('#fd'))checkDate()}},20000);
+
+/* ---------- báo cáo theo buổi ---------- */
+const REP_ST={cho_duyet:['Chờ phụ trách duyệt','warn'],da_duyet:['Đã duyệt','ok'],tra_lai:['Trả lại','bad']};
+const repId=(k,d,s)=>`${k}_${d}_${SLOTS.indexOf(s)}`;
+const baoBo=b=>{b=Math.round(b);const bao=Math.floor(b/BO_PER_BAO),le=b%BO_PER_BAO;return b?`${bao?bao+' bao':''}${bao&&le?' ':''}${le?le+' bó':''}`:'—'};
+async function buildReport(kho,date,slot){const items=[];
+ for(const r of S.recs.filter(r=>r.kho===kho&&effDate(r)===date&&effSlot(r)===slot&&!['tuchoi','huy'].includes(r.status)).sort((a,b)=>unitName(a.unit).localeCompare(unitName(b.unit),'vi'))){
+  const p=await openRec(r);if(!p)throw new Error('Chưa mở khóa số tiền');const a=await openAlloc(r).catch(()=>null);
+  items.push({code:r.code,unit:unitName(r.unit),type:r.type,status:r.status,late:!!r.late,note:r.note||'',p,a})}
+ return{kho,khoName:khoName(kho),date,slot,items,by:user.name||user.email,at:nowIso()}}
+function renderReport(rep,meta){const it=rep.items||[];const chi={},thu={};const add=(o,d,k,v)=>{o[d]=o[d]||{};o[d][k]=(o[d][k]||0)+v};
+ let chua=0,lech=0,choXN=0;
+ it.forEach(x=>{if(x.status==='cho')choXN++;const give=x.type==='rut'?x.p.rows:x.type==='doi'?x.p.rows2:null;
+  if(give){if(!x.a)chua++;let bad=false;give.forEach(g=>{const req=boOf(g.to);add(chi,g.d,'req',req);const al=(x.a||{})[g.d]||{};const cu=(al.boCu||0)+BO_PER_BAO*(al.baoCu||0),moi=(al.boMoi||0)+BO_PER_BAO*(al.baoMoi||0);add(chi,g.d,'cu',cu);add(chi,g.d,'moi',moi);if(x.a&&cu+moi!==req)bad=true});if(bad)lech++}
+  const takes=x.type==='nop'?[['nop',x.p.rows||[]],['kdtlt',x.p.rowsK||[]]]:x.type==='kdtlt'?[['kdtlt',x.p.rows]]:x.type==='doi'?[['doi',x.p.rows]]:[];takes.forEach(([k,rs])=>rs.forEach(g=>add(thu,g.d,k,boOf(g.to))))});
+ const cd=x=>{const give=x.type==='rut'?x.p.rows:x.type==='doi'?x.p.rows2:null;if(!give)return'—';if(!x.a)return'<span class="pill p-warn">Chưa cân đối</span>';return give.every(g=>alBo(x.a,g.d)===boOf(g.to))?'<span class="pill p-ok">Khớp</span>':'<span class="pill p-info">Có chênh lệch</span>'};
+ const atmTxt=x=>x.p.atm&&x.p.atm.length?'Nạp ATM: '+x.p.atm.map(a=>`${fmt(a.d)} × ${fmtBo(boOf(a.to))} bó`).join('; '):'';
+ const chiD=DENOMS.filter(d=>chi[d]),thuD=DENOMS.filter(d=>thu[d]);const S2=(o,ds,k)=>ds.reduce((s,d)=>s+(o[d][k]||0),0);
+ return`<div class="doc" style="font-family:inherit">
+ <p class="c"><b>BÁO CÁO TỔNG HỢP GIAO DỊCH TIỀN MẶT VỚI CÁC TCTD</b><br>${esc(rep.khoName)} · ${esc(rep.slot.split(' (')[0])} ${dow(rep.date)}, ${vnDate(rep.date)}</p>
+ ${choXN||chua||lech?`<p style="color:#8a5a00">Lưu ý: ${[choXN&&choXN+' đăng ký chưa xác nhận',chua&&chua+' đăng ký chưa cân đối',lech&&lech+' đăng ký có chênh lệch so với đề nghị'].filter(Boolean).join('; ')}.</p>`:''}
+ <p><b>I. Danh sách TCTD phát sinh giao dịch (${it.length})</b></p>
+ <table style="width:100%;border-collapse:collapse"><thead><tr><th>STT</th><th>TCTD</th><th>Loại giao dịch</th><th>Tổng tiền (đ)</th><th>Cân đối</th><th>Ghi chú</th></tr></thead><tbody>
+ ${it.map((x,i)=>`<tr><td class="c">${i+1}</td><td>${esc(x.unit)}<br><span style="font-size:12px;color:#666">${esc(x.code)}${x.status==='cho'?' · chưa xác nhận':''}${x.late?' · đăng ký trễ':''}</span></td><td>${TYPES[x.type][0]}</td><td style="text-align:right">${fmt(x.p.total)}</td><td>${cd(x)}</td><td>${esc([atmTxt(x),x.note].filter(Boolean).join('. '))}</td></tr>`).join('')||'<tr><td colspan="6" class="c">Không có giao dịch</td></tr>'}</tbody></table>
+ <p style="margin-top:14px"><b>II. Tiền kho cần chuẩn bị để chi cho TCTD (rút tiền, đổi tiền) theo cân đối</b> · 1 bao = ${BO_PER_BAO} bó</p>
+ ${chiD.length?(()=>{const nb=b=>[Math.floor(Math.round(b)/BO_PER_BAO),Math.round(b)%BO_PER_BAO];const R=chiD.map(d=>{const c=chi[d];const[bc,lc]=nb(c.cu||0),[bm,lm]=nb(c.moi||0);return{d,req:c.req,bao:bc+bm,bo:lc+lm,tot:(c.cu||0)+(c.moi||0),bm,lm,moi:c.moi||0}});const T=R.reduce((s,r)=>s+r.tot*1000*r.d,0);
+ return`<table style="width:100%;border-collapse:collapse"><thead><tr><th>Mệnh giá</th><th>TCTD đề nghị (bó)</th><th>Số bao</th><th>Số bó</th><th>Quy ra bó</th><th>Thành tiền (đ)</th><th>Ghi chú</th></tr></thead><tbody>
+ ${R.map(r=>`<tr><td>${fmt(r.d)}</td><td style="text-align:right">${fmtBo(r.req)}</td><td style="text-align:right"><b>${fmt(r.bao)}</b></td><td style="text-align:right"><b>${fmt(r.bo)}</b></td><td style="text-align:right">${fmtBo(r.tot)}</td><td style="text-align:right">${fmt(r.tot*1000*r.d)}</td><td>${r.moi?`Trong đó tiền mới: ${r.bm?r.bm+' bao':''}${r.bm&&r.lm?' ':''}${r.lm?r.lm+' bó':''}`:''}</td></tr>`).join('')}
+ <tr><td><b>Cộng</b></td><td style="text-align:right"><b>${fmtBo(R.reduce((s,r)=>s+r.req,0))}</b></td><td style="text-align:right"><b>${fmt(R.reduce((s,r)=>s+r.bao,0))}</b></td><td style="text-align:right"><b>${fmt(R.reduce((s,r)=>s+r.bo,0))}</b></td><td style="text-align:right"><b>${fmtBo(R.reduce((s,r)=>s+r.tot,0))}</b></td><td style="text-align:right"><b>${fmt(T)}</b></td><td>${R.some(r=>r.moi)?'<b>Tiền mới: '+fmtBo(R.reduce((s,r)=>s+r.moi,0))+' bó</b>':''}</td></tr></tbody></table>
+ <p><b>Tổng số tiền kho cần chuẩn bị: ${fmt(T)} đồng</b> (<i>${docSo(T)}</i>), gồm ${fmt(R.reduce((s,r)=>s+r.bao,0))} bao và ${fmt(R.reduce((s,r)=>s+r.bo,0))} bó${R.some(r=>r.moi)?`; trong đó tiền mới: ${R.filter(r=>r.moi).map(r=>`loại ${fmt(r.d)}: ${r.bm?r.bm+' bao':''}${r.bm&&r.lm?' ':''}${r.lm?r.lm+' bó':''}`).join('; ')}`:''}.</p>`})():'<p>Không có giao dịch chi.</p>'}
+ <p style="margin-top:14px"><b>III. Tiền thu từ TCTD theo đăng ký (nộp tiền ĐTCLT, KĐTCLT, đổi tiền nộp vào)</b></p>
+ ${thuD.length?`<table style="width:100%;border-collapse:collapse"><thead><tr><th>Mệnh giá</th><th>Nộp ĐTCLT (bó)</th><th>Nộp KĐTCLT (bó)</th><th>Đổi tiền – nộp vào (bó)</th><th>Thành tiền (đ)</th></tr></thead><tbody>
+ ${thuD.map(d=>{const t=thu[d];return`<tr><td>${fmt(d)}</td><td style="text-align:right">${t.nop?fmtBo(t.nop):''}</td><td style="text-align:right">${t.kdtlt?fmtBo(t.kdtlt):''}</td><td style="text-align:right">${t.doi?fmtBo(t.doi):''}</td><td style="text-align:right">${fmt(((t.nop||0)+(t.kdtlt||0)+(t.doi||0))*1000*d)}</td></tr>`}).join('')}</tbody></table>`:'<p>Không có giao dịch thu.</p>'}
+ <p style="margin-top:14px;font-size:13px">Người lập: ${esc(rep.by)} · ${new Date(rep.at).toLocaleString('vi-VN')}${meta?.status?` · Trạng thái: ${REP_ST[meta.status][0]}${meta.reviewedBy?' ('+esc(meta.reviewedBy)+')':''}${meta.comment?' · Ý kiến: '+esc(meta.comment):''}`:''}</p></div>`}
+function vRep(){const canBuild=user.role==='cth'||user.role==='tp';const ks=user.role==='tp'?S.khos:S.khos.filter(k=>k.id===user.kho);
+ const dates=[...new Set([vnNow().date,...S.recs.map(effDate)])].filter(Boolean).sort().reverse().slice(0,40);
+ const list=(S.reps||[]).filter(r=>!flt.kho||r.kho===flt.kho).sort((a,b)=>b.date.localeCompare(a.date)||String(b.slot).localeCompare(String(a.slot)));
+ $('#main').insertAdjacentHTML('beforeend',`${canBuild?`<div class="card"><h2>Lập báo cáo theo buổi</h2><p class="small mut">Tổng hợp các đăng ký của buổi đã chọn (trừ đăng ký bị từ chối, đã hủy), kèm cơ cấu tiền cũ – tiền mới đã cân đối. Cần mở khóa số tiền trước.</p>
+ <div class="grid" style="margin-top:8px">${user.role==='tp'?`<div><label for="rk">Kho</label><select id="rk">${ks.map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div>`:''}
+ <div><label for="rd">Ngày</label><select id="rd">${dates.map(d=>`<option value="${d}">${dLabel(d)}</option>`).join('')}</select></div><div><label for="rs">Buổi</label><select id="rs">${SLOTS.map(s=>`<option>${s}</option>`).join('')}</select></div></div>
+ <div class="row" style="margin-top:10px"><button class="btn" id="rpv">Xem trước báo cáo</button></div><div id="rprev" style="margin-top:12px"></div></div>`:''}
+ <div class="card"><div class="row"><h2 class="grow">Báo cáo đã lập</h2>${user.role==='tp'?`<div style="min-width:200px"><select id="f2" aria-label="Lọc kho"><option value="">Cả 4 kho</option>${S.khos.map(k=>`<option value="${k.id}" ${flt.kho===k.id?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}</div>
+ ${list.length?`<table class="stack" style="margin-top:8px"><thead><tr><th>Ngày</th><th>Buổi</th>${user.role==='tp'?'<th>Kho</th>':''}<th>Trạng thái</th><th>Người lập</th></tr></thead><tbody>${list.map(r=>`<tr class="click" data-rep="${esc(r.id)}"><td>${dLabel(r.date)}</td><td>${esc(String(r.slot).split(' (')[0])}</td>${user.role==='tp'?`<td>${esc(khoName(r.kho))}</td>`:''}<td><span class="pill p-${REP_ST[r.status]?.[1]||'mut'}">${REP_ST[r.status]?.[0]||r.status}</span></td><td>${esc(r.by||'')}</td></tr>`).join('')}</tbody></table>`:'<p class="mut">Chưa có báo cáo.</p>'}</div>`);
+ const e=$('#f2');if(e)e.onchange=()=>{flt.kho=e.value;renderApp()};
+ document.querySelectorAll('[data-rep]').forEach(t=>t.onclick=()=>openReport(t.dataset.rep));
+ if($('#rpv'))$('#rpv').onclick=async()=>{const kho=user.role==='tp'?$('#rk').value:user.kho,date=$('#rd').value,slot=$('#rs').value;if(!unlocked[holder()]){keyModal();return}
+  let rep;try{rep=await buildReport(kho,date,slot)}catch(x){toast(x.message);return}const ex=(S.reps||[]).find(r=>r.id===repId(kho,date,slot));
+  $('#rprev').innerHTML=renderReport(rep)+`<div class="row no-print" style="margin-top:10px">${ex?.status==='da_duyet'&&user.role!=='tp'?'<p class="warnt">Báo cáo buổi này đã được duyệt, không gửi lại được.</p>':`<button class="btn pri" id="rsend">${ex?'Gửi lại cho phụ trách duyệt':'Chuyển phụ trách duyệt'}</button>`}</div>`;
+  if($('#rsend'))$('#rsend').onclick=async()=>{const b=$('#rsend');b.disabled=true;b.textContent='Đang gửi…';
+   try{if(!staffKeys(kho).length||!S.pub.TP)throw new Error('Kho hoặc trưởng phòng chưa có chìa khóa');await FB.setDoc(D('reports',repId(kho,date,slot)),{kho,date,slot,status:'cho_duyet',by:user.name||user.email,byUid:user.uid,at:nowIso(),comment:'',reviewedBy:'',reviewedAt:'',enc:await seal(rep,['TP',...staffKeys(kho)])});toast('Đã chuyển phụ trách địa bàn duyệt');renderApp()}catch(x){toast(x.message&&!x.code?x.message:errVN(x));b.disabled=false;b.textContent='Chuyển phụ trách duyệt'}}}}
+async function openReport(id){const r=(S.reps||[]).find(x=>x.id===id);if(!r)return;const rep=await openRec({id:'rep_'+id,enc:r.enc}).catch(()=>null);
+ const canReview=(user.role==='tp'||(user.role==='pt'&&r.kho===user.kho))&&r.status==='cho_duyet';
+ const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" style="max-width:980px"><div class="row no-print" style="margin-bottom:10px"><h2 class="grow">Báo cáo ${dLabel(r.date)} · ${esc(String(r.slot).split(' (')[0])}</h2><span class="pill p-${REP_ST[r.status][1]}">${REP_ST[r.status][0]}</span>${rep?'<button class="btn sm" data-p>In hoặc lưu PDF</button>':''}<button class="btn sm" data-x>Đóng</button></div>
+ ${rep?renderReport(rep,r):lockBox()}
+ ${canReview&&rep?`<div class="card no-print" style="margin-top:12px;background:var(--accbg)"><h3>Phụ trách địa bàn duyệt</h3><label for="rc">Ý kiến (bắt buộc khi trả lại)</label><input id="rc"><div class="err" id="re"></div><div class="row" style="margin-top:10px"><button class="btn pri" data-ok>Duyệt</button><button class="btn bad" data-no>Trả lại</button></div></div>`:''}</div>`;
+ document.body.appendChild(m);bindUnlock(m);m.querySelector('[data-x]').onclick=()=>closeModal(m);m.onclick=e=>{if(e.target===m)closeModal(m)};
+ const pb=m.querySelector('[data-p]');if(pb)pb.onclick=()=>{document.body.classList.add('printing');window.print();setTimeout(()=>document.body.classList.remove('printing'),500)};
+ const rv=async st=>{const c=m.querySelector('#rc').value.trim();if(st==='tra_lai'&&!c){m.querySelector('#re').textContent='Ghi ý kiến để công chức tổng hợp chỉnh sửa.';return}
+  try{await FB.updateDoc(D('reports',id),{status:st,comment:c,reviewedBy:user.name||user.email,reviewedAt:nowIso()});closeModal(m);toast(st==='da_duyet'?'Đã duyệt báo cáo':'Đã trả lại báo cáo')}catch(x){toast(errVN(x))}};
+ if(m.querySelector('[data-ok]')){m.querySelector('[data-ok]').onclick=()=>rv('da_duyet');m.querySelector('[data-no]').onclick=()=>rv('tra_lai')}}
+
+/* ---------- đăng ký trễ (phụ trách địa bàn, trưởng phòng) ---------- */
+let lateMonth='';const vnMonth=at=>new Date(Date.parse(at)+7*3600e3).toISOString().slice(0,7);
+function vLate(){const units=user.role==='tp'?S.units:S.units.filter(u=>u.kho===user.kho);const L=(S.lates||[]).slice().sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+ const months=[...new Set([vnNow().date.slice(0,7),...L.map(x=>vnMonth(x.at))])].sort().reverse();if(!lateMonth)lateMonth=months[0];
+ const ml=L.filter(x=>vnMonth(x.at)===lateMonth&&(!flt.kho||x.kho===flt.kho));const active=L.filter(x=>!x.used&&tsMs(x.until)>Date.now());
+ const byUnit={};ml.filter(x=>x.used).forEach(x=>byUnit[x.unitName]=(byUnit[x.unitName]||0)+1);
+ $('#main').insertAdjacentHTML('beforeend',`<div class="card"><h2>Mở khóa đăng ký trễ</h2><p class="small mut">Dùng khi TCTD gọi điện xin đăng ký trong giờ khóa (${LOCKS.map(([a,b])=>hm(a)+'–'+hm(b)).join(', ')}). Mở khóa cho 1 lần gửi, hiệu lực ${UNLOCK_MIN} phút; lần mở khóa được ghi vào danh sách đăng ký trễ.</p>
+ <div class="grid" style="margin-top:8px"><div><label for="lu0">Mã báo cáo</label><input id="lu0" list="lu0l" inputmode="numeric" autocomplete="off" placeholder="Gõ mã, ví dụ 48201001"><datalist id="lu0l">${units.filter(u=>u.code).map(u=>`<option value="${esc(u.code)}">${esc(u.name)}</option>`).join('')}</datalist><div class="small mut" id="lu0m"></div></div>
+ <div><label for="lu1">TCTD</label><select id="lu1"><option value="">Chọn TCTD</option>${units.slice().sort((a,b)=>(a.code||'zz').localeCompare(b.code||'zz')).map(u=>`<option value="${esc(u.id)}">${u.code?esc(u.code)+' – ':''}${esc(u.name)}${user.role==='tp'?' · '+esc(khoName(u.kho)):''}</option>`).join('')}</select></div><div><label for="lu2">Lý do</label><input id="lu2" placeholder="Ví dụ: phát sinh nhu cầu chi lương đột xuất"></div></div>
+ <div class="err" id="lue"></div><button class="btn pri" style="margin-top:10px" id="lub">Mở khóa 1 lần</button>
+ ${active.length?`<p class="small" style="margin-top:12px"><b>Đang mở khóa:</b> ${active.map(x=>`${esc(x.unitName)} (đến ${new Date(tsMs(x.until)).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})})`).join('; ')}</p>`:''}</div>
+ <div class="card"><div class="row"><h2 class="grow">Danh sách đăng ký trễ</h2><div><select id="lm" aria-label="Tháng">${months.map(x=>`<option value="${x}" ${x===lateMonth?'selected':''}>Tháng ${x.slice(5)}/${x.slice(0,4)}</option>`).join('')}</select></div>${user.role==='tp'?`<div><select id="f2" aria-label="Lọc kho"><option value="">Cả 4 kho</option>${S.khos.map(k=>`<option value="${k.id}" ${flt.kho===k.id?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}</div>
+ ${Object.keys(byUnit).length?`<p class="small" style="margin-top:8px"><b>Số lần đăng ký trễ theo TCTD:</b> ${Object.entries(byUnit).sort((a,b)=>b[1]-a[1]).map(([n,c])=>`${esc(n)} (${c})`).join('; ')}</p>`:''}
+ ${ml.length?`<div class="scroll"><table class="stack" style="margin-top:8px"><thead><tr><th>Thời gian mở khóa</th><th>TCTD</th>${user.role==='tp'?'<th>Kho</th>':''}<th>Người mở khóa</th><th>Lý do</th><th>Kết quả</th></tr></thead><tbody>${ml.map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.unitName)}</td>${user.role==='tp'?`<td>${esc(khoName(x.kho))}</td>`:''}<td>${esc(x.by)}</td><td>${esc(x.reason)}</td><td>${x.used?`<span class="pill p-info">Đã đăng ký ${esc(x.code||'')}</span>`:tsMs(x.until)>Date.now()?'<span class="pill p-warn">Đang mở</span>':'<span class="pill p-mut">Không sử dụng</span>'}</td></tr>`).join('')}</tbody></table></div>
+ <div class="row" style="margin-top:10px"><button class="btn sm pri" id="lcsv">Tải file CSV tháng ${lateMonth.slice(5)}/${lateMonth.slice(0,4)}</button></div>`:'<p class="mut">Không có đăng ký trễ trong tháng này.</p>'}</div>`);
+ $('#lu0').oninput=()=>{const c=$('#lu0').value.trim().toLowerCase();const u=units.find(x=>(x.code||'')===c);$('#lu0m').textContent=c?(u?'':'Chưa tìm thấy mã này'):'';if(u)$('#lu1').value=u.id};
+ $('#lu1').onchange=()=>{const u=units.find(x=>x.id===$('#lu1').value);$('#lu0').value=u?.code||'';$('#lu0m').textContent=''};
+ $('#lm').onchange=e=>{lateMonth=e.target.value;renderApp()};const f=$('#f2');if(f)f.onchange=()=>{flt.kho=f.value;renderApp()};
+ $('#lub').onclick=async()=>{const uid=$('#lu1').value,why=$('#lu2').value.trim(),e=$('#lue');e.textContent='';if(!uid){e.textContent='Chọn TCTD.';return}if(!why){e.textContent='Ghi lý do mở khóa.';return}
+  const u=S.units.find(x=>x.id===uid);const until=FB.Timestamp.fromMillis(Date.now()+UNLOCK_MIN*60000);const lref=FB.doc(COL('lates'));
+  try{const w=FB.writeBatch(db);w.set(lref,{unit:uid,unitName:u.name,kho:u.kho,by:user.name||user.email,byUid:user.uid,at:nowIso(),reason:why,until,used:false,code:'',usedAt:''});w.set(D('unlocks',uid),{kho:u.kho,lateId:lref.id,until,used:false,by:user.name||user.email});await w.commit();toast(`Đã mở khóa cho ${u.name} trong ${UNLOCK_MIN} phút`);$('#lu2').value='';$('#lu0').value='';$('#lu1').value=''}catch(x){e.textContent=errVN(x)}};
+ if($('#lcsv'))$('#lcsv').onclick=()=>{const q=v=>`"${String(v??'').replace(/"/g,'""')}"`;const rows=[['Thời gian mở khóa','TCTD','Kho','Người mở khóa','Lý do','Mã đăng ký','Kết quả'],...ml.map(x=>[new Date(x.at).toLocaleString('vi-VN'),x.unitName,khoName(x.kho),x.by,x.reason,x.code||'',x.used?'Đã đăng ký':'Không sử dụng'])];
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download=`dang-ky-tre-${lateMonth}.csv`;a.click()}}
+
+
+/* ---------- cấp quyền xem cho người mới của kho ---------- */
+function grantList(){const me=holder();const ks=user.role==='tp'?S.khos.map(k=>k.id):user.role==='pt'?[user.kho]:[];const out=[];
+ ks.forEach(k=>staffKeys(k).forEach(uid=>{const regs=S.recs.filter(r=>r.kho===k&&((r.enc?.k?.[me]&&!r.enc.k[uid])||(r.alloc?.k?.[me]&&!r.alloc.k[uid])));const reps=(S.reps||[]).filter(r=>r.kho===k&&r.enc?.k?.[me]&&!r.enc.k[uid]);if(regs.length||reps.length)out.push({uid,k,regs,reps})}));return out}
+function grantCard(){const L=grantList();if(!L.length)return'';return`<div class="card" style="border-color:var(--info);background:var(--infobg)"><h2>Cấp quyền xem cho người mới</h2><p class="small">Các cán bộ dưới đây đã tạo chìa khóa riêng nhưng chưa xem được các đăng ký, báo cáo có trước. Mở khóa số tiền rồi bấm <b>Cấp quyền</b>; mỗi lần cấp được ghi nhận theo tài khoản của bạn.</p>
+ <table class="stack" style="margin-top:8px"><thead><tr><th>Cán bộ</th><th>Kho</th><th>Chưa có quyền xem</th><th></th></tr></thead><tbody>${L.map(x=>`<tr><td>${esc(holderName(x.uid))}</td><td>${esc(khoName(x.k))}</td><td>${x.regs.length} đăng ký${x.reps.length?', '+x.reps.length+' báo cáo':''}</td><td><button class="btn sm pri" data-grant="${esc(x.uid)}">Cấp quyền</button></td></tr>`).join('')}</tbody></table></div>`}
+function bindGrant(){document.querySelectorAll('[data-grant]').forEach(b=>b.onclick=async()=>{if(!unlocked[holder()]){keyModal();return}const x=grantList().find(g=>g.uid===b.dataset.grant);if(!x)return;b.disabled=true;b.textContent='Đang cấp…';working=true;
+ try{const pub=S.pub[x.uid],me=holder();const ops=[];
+  for(const r of x.regs){const u={};if(r.enc?.k?.[me]&&!r.enc.k[x.uid])u['enc.k.'+x.uid]=await wrapFor(await rawOf(r),pub);if(r.alloc?.k?.[me]&&!r.alloc.k[x.uid])u['alloc.k.'+x.uid]=await wrapFor(await unwrapWith(r.alloc.k[me],unlocked[me]),pub);ops.push(['regs',r.id,u])}
+  for(const r of x.reps)ops.push(['reports',r.id,{['enc.k.'+x.uid]:await wrapFor(await rawOf(r),pub)}]);
+  for(let i=0;i<ops.length;i+=400){const w=FB.writeBatch(db);ops.slice(i,i+400).forEach(([c,id,u])=>w.update(D(c,id),u));await w.commit()}
+  toast(`Đã cấp quyền xem ${ops.length} mục cho ${holderName(x.uid)}`)}catch(e){toast(errVN(e))}working=false;renderApp()})}
 
 /* ---------- cài đặt (trưởng phòng) ---------- */
-function vSet(){const holders=['TP','TH',...S.khos.map(k=>k.id),...S.units.map(u=>u.id)];
+function vSet(){const holders=['TP',...S.users.filter(u=>KHOROLES.includes(u.role)).sort((a,b)=>(a.kho+a.role).localeCompare(b.kho+b.role)).map(u=>u.id),...S.units.map(u=>u.id)];$('#main').insertAdjacentHTML('beforeend',grantCard());bindGrant();
  $('#main').insertAdjacentHTML('beforeend',`<div class="card"><h2>Kho tiền</h2><div class="grid" style="margin-top:8px">${S.khos.map(k=>`<div><label for="kn-${k.id}">${k.id}</label><input id="kn-${k.id}" data-kn="${k.id}" value="${esc(k.name)}"></div>`).join('')}</div></div>
- <div class="card"><h2>Đơn vị và kho tiếp nhận theo địa bàn</h2><p class="small mut">Đổi kho chỉ áp dụng cho đăng ký mới; đăng ký cũ dùng nút Chuyển kho.</p>
- ${S.units.length?`<p class="small mut">${S.units.length} đơn vị. Sửa tên trực tiếp trong ô, bấm ra ngoài để lưu.</p><div class="scroll" style="max-height:520px;overflow-y:auto"><table class="stack"><thead><tr><th>Đơn vị</th><th>Kho tiếp nhận</th><th></th></tr></thead><tbody>${S.units.map(u=>`<tr><td><input data-un="${esc(u.id)}" value="${esc(u.name)}" aria-label="Tên đơn vị"></td><td><select data-u="${esc(u.id)}" aria-label="Kho của ${esc(u.name)}">${S.khos.map(k=>`<option value="${k.id}" ${k.id===u.kho?'selected':''}>${esc(k.name)}</option>`).join('')}</select></td><td><button class="btn sm bad" data-ud="${esc(u.id)}">Xóa</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="mut">Chưa có đơn vị.</p>'}
+ <div class="card"><h2>Đơn vị và kho tiếp nhận theo địa bàn</h2><p class="small mut">Đổi kho chỉ áp dụng cho đăng ký mới; đăng ký đã gửi giữ nguyên kho tiếp nhận.</p>
+ ${S.units.length?`<p class="small mut">${S.units.length} đơn vị${S.units.filter(u=>!u.code).length?` (${S.units.filter(u=>!u.code).length} đơn vị chưa có mã báo cáo)`:''}. Sửa mã hoặc tên trực tiếp trong ô, bấm ra ngoài để lưu. Mã báo cáo dùng làm tên đăng nhập mặc định của đơn vị.</p><div class="scroll" style="max-height:520px;overflow-y:auto"><table class="stack"><thead><tr><th>Mã báo cáo</th><th>Đơn vị</th><th>Kho tiếp nhận</th><th></th></tr></thead><tbody>${S.units.map(u=>`<tr><td style="width:130px"><input data-uc="${esc(u.id)}" value="${esc(u.code||'')}" aria-label="Mã báo cáo" placeholder="Mã ĐVBC"></td><td><input data-un="${esc(u.id)}" value="${esc(u.name)}" aria-label="Tên đơn vị"></td><td><select data-u="${esc(u.id)}" aria-label="Kho của ${esc(u.name)}">${S.khos.map(k=>`<option value="${k.id}" ${k.id===u.kho?'selected':''}>${esc(k.name)}</option>`).join('')}</select></td><td><button class="btn sm bad" data-ud="${esc(u.id)}">Xóa</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="mut">Chưa có đơn vị.</p>'}
  <div class="grid" style="margin-top:12px"><div><label for="nu">Thêm đơn vị</label><input id="nu" placeholder="Ví dụ: QTDND Phường Tân An"></div><div><label for="nk">Kho tiếp nhận</label><select id="nk">${S.khos.map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div></div>
  <button class="btn" style="margin-top:10px" id="au">Thêm đơn vị</button>
  <details style="margin-top:16px" id="bulkd"><summary style="cursor:pointer;font-weight:600">Nhập nhiều đơn vị cùng lúc (dán từ Excel)</summary>
  <p class="small mut">Mỗi dòng một đơn vị: tên đơn vị, rồi số kho (1, 2, 3 hoặc 4). Hai phần cách nhau bằng dấu Tab (khi sao chép 2 cột từ Excel), dấu chấm phẩy hoặc dấu gạch đứng. Ví dụ: <code>QTDND Phường Tân An ; 1</code></p>
  <textarea id="bulk" rows="8" placeholder="QTDND Phường Tân An ; 1&#10;Chi nhánh TCTD Bình Minh ; 2"></textarea><div id="bp" style="margin-top:10px"></div>
- <div class="row" style="margin-top:10px"><button class="btn" id="bpv">Xem trước</button><button class="btn pri" id="bok" hidden>Thêm tất cả</button></div></details></div>
- <div class="card"><h2>Quy định đăng ký</h2><div style="max-width:320px;margin-top:8px"><label for="ld">Đăng ký trước tối thiểu (ngày làm việc)</label><input type="number" id="ld" min="0" max="10" value="${S.settings.lead??1}"></div></div>
- <div class="card"><h2>Tình trạng chìa khóa</h2><p class="small mut">Đơn vị chỉ gửi được đăng ký khi đã có đủ chìa của: đơn vị, kho tiếp nhận, trưởng phòng và cán bộ tổng hợp.</p>
- <table class="stack"><thead><tr><th>Người giữ</th><th>Tình trạng</th><th></th></tr></thead><tbody>${holders.map(h=>`<tr><td>${esc(holderName(h))}</td><td>${S.pub[h]?'<span class="pill p-ok">Đã khởi tạo</span>':'<span class="pill p-warn">Chưa khởi tạo</span>'}</td><td>${S.pub[h]&&h!=='TP'?`<button class="btn sm bad" data-reset="${esc(h)}">Xóa để tạo lại</button>`:''}</td></tr>`).join('')}</tbody></table>
- <p class="small mut">Xóa chìa chỉ dùng khi người giữ quên cụm mật khẩu hoặc nghi bị lộ. Sau khi tạo lại, người giữ không mở được các đăng ký cũ; trưởng phòng vẫn mở được.</p></div>`);
+ <div class="row" style="margin-top:10px"><button class="btn" id="bpv">Xem trước</button><button class="btn pri" id="bok" hidden>Thêm tất cả</button></div></details>
+ <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Gán mã báo cáo cho nhiều đơn vị cùng lúc</summary>
+ <p class="small mut">Mỗi dòng: <b>mã báo cáo ; tên đơn vị</b> (tên đúng như trong danh sách). Ví dụ: <code>48201001 ; NH TMCP Công Thương Việt Nam - CN Đà Nẵng</code></p>
+ <textarea id="bcode" rows="6"></textarea><div id="bcp" style="margin-top:8px"></div><div class="row" style="margin-top:10px"><button class="btn pri" id="bcok">Gán mã</button></div></details></div>
+ <div class="card"><h2>Quy định đăng ký</h2><p class="small" style="margin-top:8px">Giờ khóa đăng ký tự động: <b>${LOCKS.map(([a,b])=>hm(a)+'–'+hm(b)).join(' và ')}</b> các ngày làm việc (thứ Hai – thứ Sáu). Ngoài giờ khóa, TCTD đăng ký được cho các buổi chưa bắt đầu. Đăng ký trễ do phụ trách địa bàn mở khóa (mục Đăng ký trễ).</p>
+ <h3 style="margin-top:16px">Cơ cấu mệnh giá khi rút tiền mặt</h3><p class="small mut">Áp dụng cho phần rút tiền mặt thông thường; phần nạp tiền máy ATM không áp dụng.</p><div class="grid" style="margin-top:8px">
+ <div><label for="r1">Loại 500.000 đ tối đa (% tổng tiền)</label><input type="number" id="r1" min="0" max="100" value="${RULES().max500}"></div>
+ <div><label for="r2">Ngưỡng phân biệt món (tỷ đồng)</label><input type="number" id="r2" min="0" step="0.5" value="${RULES().threshold/1e9}"></div>
+ <div><label for="r3">Món dưới ngưỡng: tối thiểu số loại tiền</label><input type="number" id="r3" min="1" max="11" value="${RULES().minBelow}"></div>
+ <div><label for="r4">Món từ ngưỡng trở lên: tối thiểu số loại tiền</label><input type="number" id="r4" min="1" max="11" value="${RULES().minAbove}"></div></div></div>
+ <div class="card"><h2>Tình trạng chìa khóa</h2><p class="small mut">Mỗi cán bộ kho có chìa khóa riêng. Đơn vị chỉ gửi được đăng ký khi đơn vị, trưởng phòng và ít nhất một cán bộ của kho tiếp nhận đã có chìa.</p>
+ <table class="stack"><thead><tr><th>Người giữ</th><th>Tình trạng</th><th></th></tr></thead><tbody>${holders.map(h=>`<tr><td>${esc(S.users.find(u=>u.id===h)?(S.users.find(u=>u.id===h).name+' · '+ROLES[S.users.find(u=>u.id===h).role]+' · '+khoName(S.users.find(u=>u.id===h).kho)):holderName(h))}${S.pkm?.[h]?.disabled?' <span class="pill p-mut">đã khóa</span>':''}</td><td>${S.pub[h]?'<span class="pill p-ok">Đã khởi tạo</span>':'<span class="pill p-warn">Chưa khởi tạo</span>'}</td><td>${S.pub[h]&&h!=='TP'?`<button class="btn sm bad" data-reset="${esc(h)}">Xóa để tạo lại</button>`:''}</td></tr>`).join('')}</tbody></table>
+ <p class="small mut">Xóa chìa chỉ dùng khi người giữ quên cụm mật khẩu hoặc nghi bị lộ. Sau khi người đó tạo lại chìa, trưởng phòng hoặc phụ trách kho cấp lại quyền xem các đăng ký cũ (mục Cấp quyền xem cho người mới).</p></div>`);
  document.querySelectorAll('[data-kn]').forEach(i=>i.onchange=()=>FB.setDoc(D('khos',i.dataset.kn),{name:i.value.trim()||i.dataset.kn},{merge:true}).then(()=>toast('Đã lưu tên kho')).catch(e=>toast(errVN(e))));
  document.querySelectorAll('[data-u]').forEach(s=>s.onchange=()=>FB.updateDoc(D('units',s.dataset.u),{kho:s.value}).then(()=>toast('Đã cập nhật kho tiếp nhận')).catch(e=>toast(errVN(e))));
+ document.querySelectorAll('[data-uc]').forEach(i=>i.onchange=()=>{const v=i.value.trim().toLowerCase();if(v&&!/^[a-z0-9._-]{3,40}$/.test(v)){toast('Mã báo cáo chỉ gồm chữ không dấu, số, dấu chấm, gạch ngang (3–40 ký tự)');return}if(v&&S.units.some(u=>u.id!==i.dataset.uc&&(u.code||'')===v)){toast('Mã này đã gán cho đơn vị khác');return}FB.updateDoc(D('units',i.dataset.uc),{code:v}).then(()=>toast('Đã lưu mã báo cáo')).catch(e=>toast(errVN(e)))});
+ $('#bcok').onclick=async()=>{const norm=x=>String(x).normalize('NFC').trim().toLowerCase().replace(/\s+/g,' ');const lines=$('#bcode').value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);const ok=[],bad=[];
+  lines.forEach(l=>{const m=l.match(/^([^\t;|]+)[\t;|]\s*(.+)$/);if(!m){bad.push(l+' (sai định dạng)');return}const code=m[1].trim().toLowerCase(),u=S.units.find(x=>norm(x.name)===norm(m[2]));if(!/^[a-z0-9._-]{3,40}$/.test(code))bad.push(l+' (mã không hợp lệ)');else if(!u)bad.push(l+' (không tìm thấy đơn vị)');else ok.push([u.id,code])});
+  const codes=ok.map(x=>x[1]);const dup=codes.filter((c,i)=>codes.indexOf(c)!==i);if(dup.length){$('#bcp').innerHTML=`<p class="err">Mã bị trùng trong danh sách: ${esc([...new Set(dup)].join(', '))}</p>`;return}
+  try{for(let i=0;i<ok.length;i+=400){const w=FB.writeBatch(db);ok.slice(i,i+400).forEach(([id,code])=>w.update(D('units',id),{code}));await w.commit()}$('#bcode').value='';$('#bcp').innerHTML=`<p class="small">Đã gán mã cho <b>${ok.length}</b> đơn vị.${bad.length?`</p><p class="err">Chưa gán được ${bad.length} dòng: ${esc(bad.join('; '))}`:''}</p>`;toast(`Đã gán mã cho ${ok.length} đơn vị`)}catch(e){toast(errVN(e))}};
  document.querySelectorAll('[data-un]').forEach(i=>i.onchange=()=>{const v=i.value.trim().replace(/\s+/g,' ');if(!v){toast('Tên đơn vị không được để trống');return}FB.updateDoc(D('units',i.dataset.un),{name:v}).then(()=>toast('Đã đổi tên đơn vị')).catch(e=>toast(errVN(e)))});
  document.querySelectorAll('[data-ud]').forEach(b=>b.onclick=()=>{const u=S.units.find(x=>x.id===b.dataset.ud);const acc=S.users.filter(x=>x.unit===u.id&&x.active).length;const regs=S.recs.filter(r=>r.unit===u.id).length;
   if(acc){toast(`Đơn vị đang có ${acc} tài khoản hoạt động; hãy khóa tài khoản trước khi xóa.`);return}
   confirmBox(`Xóa ${u.name}?`,regs?`Đơn vị đã có ${regs} đăng ký; các đăng ký cũ vẫn được giữ nhưng sẽ không hiện tên đơn vị.`:'Đơn vị sẽ bị xóa khỏi danh sách.',async()=>{await FB.deleteDoc(D('units',u.id));toast('Đã xóa đơn vị')})});
  $('#au').onclick=()=>{const n=$('#nu').value.trim();if(!n){toast('Nhập tên đơn vị');return}FB.setDoc(FB.doc(COL('units')),{name:n,kho:$('#nk').value}).then(()=>toast('Đã thêm '+n)).catch(e=>toast(errVN(e)))};
  bindBulk();
- $('#ld').onchange=e=>FB.setDoc(D('settings','main'),{lead:Math.max(0,Math.min(10,parseInt(e.target.value)||0))},{merge:true}).then(()=>toast('Đã lưu quy định')).catch(x=>toast(errVN(x)));
+ ['#r1','#r2','#r3','#r4'].forEach(id=>$(id).onchange=()=>{const n=x=>Math.max(0,parseFloat($(x).value)||0);const rules={max500:Math.min(100,n('#r1')),threshold:n('#r2')*1e9,minBelow:Math.max(1,Math.round(n('#r3'))),minAbove:Math.max(1,Math.round(n('#r4')))};FB.setDoc(D('settings','main'),{rules},{merge:true}).then(()=>toast('Đã lưu quy định cơ cấu')).catch(e=>toast(errVN(e)))});
+ if($('#ld'))$('#ld').onchange=e=>FB.setDoc(D('settings','main'),{lead:Math.max(0,Math.min(10,parseInt(e.target.value)||0))},{merge:true}).then(()=>toast('Đã lưu quy định')).catch(x=>toast(errVN(x)));
  document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>confirmBox(`Xóa chìa khóa của ${holderName(b.dataset.reset)}?`,'Người giữ sẽ phải khởi tạo lại và không mở được các đăng ký cũ của mình.',async()=>{const h=b.dataset.reset;const w=FB.writeBatch(db);w.delete(D('pubkeys',h));w.delete(D('privkeys',h));await w.commit();toast('Đã xóa chìa khóa')}))}
 function parseBulk(txt){const norm=x=>String(x).normalize('NFC').trim().toLowerCase().replace(/\s+/g,' ');const have=new Set(S.units.map(u=>norm(u.name)));const seen=new Set();
  return txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>{let m=l.match(/^(.*)[\t;|]\s*([^\t;|]+)$/)||l.match(/^(.*),\s*([^,]+)$/);
@@ -426,26 +633,30 @@ function confirmBox(t,body,fn){const m=document.createElement('div');m.className
 
 /* ---------- tài khoản (trưởng phòng) ---------- */
 function vAcct(){$('#main').insertAdjacentHTML('beforeend',`<div class="card"><h2>Cấp tài khoản mới</h2><div class="grid" style="margin-top:8px">
- <div><label for="au1">Tên đăng nhập</label><input id="au1" autocapitalize="none" placeholder="vd: qtdnd.tanan"></div><div><label for="au2">Mật khẩu ban đầu</label><input id="au2" placeholder="Tối thiểu 8 ký tự"></div>
+ <div><label for="au1">Tên đăng nhập</label><input id="au1" autocapitalize="none" placeholder="vd: qtdnd.tanan"></div><div><label for="au2">Mật khẩu ban đầu</label><input id="au2" value="${DEFAULT_PW}" placeholder="Tối thiểu 8 ký tự"></div>
  <div><label for="au3">Họ tên hoặc tên hiển thị</label><input id="au3"></div><div><label for="au4">Vai trò</label><select id="au4">${Object.entries(ROLES).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div>
- <div id="au5w"><label for="au5">Đơn vị</label><select id="au5">${S.units.map(u=>`<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')}</select></div>
+ <div id="au5w"><label for="au5">Đơn vị</label><select id="au5">${S.units.map(u=>`<option value="${esc(u.id)}">${u.code?esc(u.code)+' – ':''}${esc(u.name)}</option>`).join('')}</select></div>
  <div id="au6w" hidden><label for="au6">Kho</label><select id="au6">${S.khos.map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div></div>
  <div class="err" id="aue"></div><button class="btn pri" style="margin-top:10px" id="aub">Tạo tài khoản</button></div>
- <div class="card"><h2>Cấp tài khoản hàng loạt cho đơn vị</h2><p class="small mut">Mỗi dòng: <b>tên đăng nhập ; tên đơn vị</b> (tên đúng như trong mục Cài đặt). Mật khẩu ban đầu được tạo ngẫu nhiên và <b>chỉ hiện một lần</b> ở bảng kết quả: hãy sao chép hoặc tải file ngay, cất giữ cẩn thận, gửi riêng từng đơn vị.</p>
+ <div class="card"><h2>Cấp tài khoản hàng loạt cho đơn vị</h2><p class="small mut">Mỗi dòng: <b>tên đăng nhập ; tên đơn vị</b> (tên đúng như trong mục Cài đặt). Mật khẩu ban đầu của mọi tài khoản là <b>${DEFAULT_PW}</b>; người dùng bắt buộc đổi mật khẩu ở lần đăng nhập đầu tiên.</p>
  <textarea id="ba" rows="7" placeholder="48201001 ; NH TMCP Công Thương Việt Nam - CN Đà Nẵng"></textarea><div id="bap" style="margin-top:10px"></div>
- <div class="row" style="margin-top:10px"><button class="btn" id="bav">Xem trước</button><button class="btn pri" id="bago" hidden>Tạo tài khoản</button></div><div id="bares" style="margin-top:12px"></div></div>
+ <div class="row" style="margin-top:10px"><button class="btn" id="bafill">Lấy các đơn vị chưa có tài khoản (theo mã báo cáo)</button><button class="btn" id="bav">Xem trước</button><button class="btn pri" id="bago" hidden>Tạo tài khoản</button></div><div id="bares" style="margin-top:12px"></div></div>
  <div class="card"><h2>Danh sách tài khoản</h2><table class="stack"><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Trạng thái</th><th></th></tr></thead><tbody>
- ${S.users.sort((a,b)=>(a.role+a.login).localeCompare(b.role+b.login)).map(u=>`<tr><td>${esc(u.login||u.email||u.id)}</td><td>${esc(u.name)}</td><td>${esc(ROLES[u.role]||u.role)}${u.role==='unit'?'<br><span class="small mut">'+esc(unitName(u.unit))+'</span>':u.role==='kho'?'<br><span class="small mut">'+esc(khoName(u.kho))+'</span>':''}</td><td>${u.active?'<span class="pill p-ok">Hoạt động</span>':'<span class="pill p-bad">Đã khóa</span>'}</td><td>${u.id!==user.uid?`<button class="btn sm" data-tg="${esc(u.id)}">${u.active?'Khóa':'Mở khóa'}</button>`:''}</td></tr>`).join('')}</tbody></table>
+ ${S.users.sort((a,b)=>(a.role+a.login).localeCompare(b.role+b.login)).map(u=>`<tr><td>${esc(u.login||u.email||u.id)}</td><td>${esc(u.name)}</td><td>${esc(ROLES[u.role]||u.role)}${u.role==='unit'?'<br><span class="small mut">'+esc(unitName(u.unit))+'</span>':KHOROLES.includes(u.role)?'<br><span class="small mut">'+esc(khoName(u.kho))+'</span>':''}</td><td>${u.active?'<span class="pill p-ok">Hoạt động</span>':'<span class="pill p-bad">Đã khóa</span>'}${u.active&&u.mustChange?'<br><span class="pill p-warn">Chưa đổi mật khẩu ban đầu</span>':''}</td><td>${u.id!==user.uid?`<button class="btn sm" data-tg="${esc(u.id)}">${u.active?'Khóa':'Mở khóa'}</button>`:''}</td></tr>`).join('')}</tbody></table>
  <p class="small mut">Khóa tài khoản để chặn truy cập ngay. Đổi mật khẩu đăng nhập: khóa tài khoản cũ và cấp tài khoản mới, hoặc đặt lại trong Firebase Console (Authentication).</p></div>`);
  bindBulkAcct();
- const sw=()=>{const r=$('#au4').value;$('#au5w').hidden=r!=='unit';$('#au6w').hidden=r!=='kho'};$('#au4').onchange=sw;sw();
- document.querySelectorAll('[data-tg]').forEach(b=>b.onclick=()=>{const u=S.users.find(x=>x.id===b.dataset.tg);FB.updateDoc(D('users',u.id),{active:!u.active}).then(()=>toast('Đã cập nhật')).catch(e=>toast(errVN(e)))});
+ $('#bafill').onclick=()=>{const has=new Set(S.users.filter(u=>u.role==='unit').map(u=>u.unit));const L=S.units.filter(u=>u.code&&!has.has(u.id));const miss=S.units.filter(u=>!u.code&&!has.has(u.id)).length;
+  $('#ba').value=L.map(u=>`${u.code} ; ${u.name}`).join('\n');toast(`Đã lấy ${L.length} đơn vị${miss?`; ${miss} đơn vị chưa có mã báo cáo (gán mã trong Cài đặt)`:''}`);if(L.length)$('#bav').click()};
+ let autoLogin=true;$('#au1').oninput=()=>autoLogin=!$('#au1').value;
+ const fillUnit=()=>{if($('#au4').value!=='unit')return;const u=S.units.find(x=>x.id===$('#au5').value);if(u&&autoLogin){$('#au1').value=u.code||'';$('#au3').value=u.name}};
+ const sw=()=>{const r=$('#au4').value;$('#au5w').hidden=r!=='unit';$('#au6w').hidden=!KHOROLES.includes(r);fillUnit()};$('#au4').onchange=sw;$('#au5').onchange=fillUnit;sw();
+ document.querySelectorAll('[data-tg]').forEach(b=>b.onclick=()=>{const u=S.users.find(x=>x.id===b.dataset.tg);const w=FB.writeBatch(db);w.update(D('users',u.id),{active:!u.active});if(S.pkm?.[u.id])w.update(D('pubkeys',u.id),{disabled:u.active});w.commit().then(()=>toast(u.active?'Đã khóa tài khoản; đăng ký mới sẽ không niêm phong cho người này':'Đã mở khóa tài khoản')).catch(e=>toast(errVN(e)))});
  $('#aub').onclick=async()=>{const e=$('#aue');e.textContent='';const login=$('#au1').value.trim().toLowerCase(),pw=$('#au2').value,name=$('#au3').value.trim(),role=$('#au4').value;
   if(!/^[a-z0-9._-]{3,40}$/.test(login)){e.textContent='Tên đăng nhập 3–40 ký tự: chữ không dấu, số, dấu chấm, gạch ngang.';return}if(pw.length<8){e.textContent='Mật khẩu tối thiểu 8 ký tự.';return}if(!name){e.textContent='Nhập họ tên hoặc tên hiển thị.';return}
   if(role==='unit'&&!$('#au5').value){e.textContent='Hãy thêm đơn vị ở mục Cài đặt trước.';return}
   const b=$('#aub');b.disabled=true;b.textContent='Đang tạo…';
-  try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(login),pw);const prof={login,name,role,active:true,at:nowIso()};if(role==='unit')prof.unit=$('#au5').value;if(role==='kho')prof.kho=$('#au6').value;
-   await FB.setDoc(D('users',cr.user.uid),prof);await FB.signOut(secAuth);toast('Đã tạo tài khoản '+login);['#au1','#au2','#au3'].forEach(s=>$(s).value='')}catch(x){e.textContent=errVN(x)}b.disabled=false;b.textContent='Tạo tài khoản'}}
+  try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(login),pw);const prof={login,name,role,active:true,mustChange:true,at:nowIso()};if(role==='unit')prof.unit=$('#au5').value;if(KHOROLES.includes(role))prof.kho=$('#au6').value;
+   await FB.setDoc(D('users',cr.user.uid),prof);await FB.signOut(secAuth);toast('Đã tạo tài khoản '+login);['#au1','#au3'].forEach(s=>$(s).value='');$('#au2').value=DEFAULT_PW;autoLogin=true;fillUnit()}catch(x){e.textContent=errVN(x)}b.disabled=false;b.textContent='Tạo tài khoản'}}
 
 function genPw(){const a='abcdefghijkmnpqrstuvwxyz',d='23456789',r=rnd(10);let p=[...r].map((x,i)=>i<7?a[x%a.length]:d[x%d.length]).join('');return p.slice(0,4)+'-'+p.slice(4)}
 function parseAcct(txt){const norm=x=>String(x).normalize('NFC').trim().toLowerCase().replace(/\s+/g,' ');const logins=new Set(S.users.map(u=>(u.login||'').toLowerCase()));const seen=new Set();
@@ -466,8 +677,8 @@ function bindBulkAcct(){let rows=[];$('#bares').innerHTML=resultsTable();bindRes
   $('#bago').hidden=!add.length;$('#bago').textContent=`Tạo ${add.length} tài khoản`};
  $('#bago').onclick=async()=>{const add=rows.filter(r=>!r.err&&!r.skip);if(!add.length)return;working=true;const b=$('#bago');b.disabled=true;$('#bav').disabled=true;
   const res=acctResults&&!acctResults.done?acctResults:[];res.done=false;acctResults=res;
-  for(let i=0;i<add.length;i++){const r=add[i];b.textContent=`Đang tạo ${i+1}/${add.length}…`;const pw=genPw();
-   try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(r.login),pw);await FB.setDoc(D('users',cr.user.uid),{login:r.login,name:r.uname,role:'unit',unit:r.unit,active:true,at:nowIso()});await FB.signOut(secAuth);res.push({...r,pw})}
+  for(let i=0;i<add.length;i++){const r=add[i];b.textContent=`Đang tạo ${i+1}/${add.length}…`;const pw=DEFAULT_PW;
+   try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(r.login),pw);await FB.setDoc(D('users',cr.user.uid),{login:r.login,name:r.uname,role:'unit',unit:r.unit,active:true,mustChange:true,at:nowIso()});await FB.signOut(secAuth);res.push({...r,pw})}
    catch(e){const c=e?.code||'';if(c.includes('too-many-requests')||c.includes('quota')){res.stopped=`Firebase tạm giới hạn số tài khoản tạo liên tiếp; đã tạo ${res.filter(x=>x.pw).length}. Hãy tải file kết quả, chờ khoảng 1 giờ rồi dán lại toàn bộ danh sách: các tài khoản đã tạo sẽ tự được bỏ qua.`;break}res.push({...r,err:errVN(e)})}}
   res.done=true;working=false;$('#ba').value='';renderApp();toast(`Đã tạo ${res.filter(x=>x.pw).length} tài khoản. Hãy tải file kết quả ngay.`)}}
 function pwModal(){const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" style="max-width:520px" role="dialog" aria-label="Đổi mật khẩu đăng nhập"><div class="row"><h2 class="grow">Đổi mật khẩu đăng nhập</h2><button class="btn sm" data-x>Đóng</button></div>
@@ -475,7 +686,7 @@ function pwModal(){const m=document.createElement('div');m.className='modal';m.i
  <label for="p0">Mật khẩu hiện tại</label><input type="password" id="p0" autocomplete="current-password"><label for="p1" style="margin-top:10px">Mật khẩu mới</label><input type="password" id="p1" autocomplete="new-password"><label for="p2" style="margin-top:10px">Nhập lại mật khẩu mới</label><input type="password" id="p2" autocomplete="new-password">
  <div class="err" id="pe"></div><button class="btn pri" style="margin-top:12px" data-go>Đổi mật khẩu</button></div>`;
  document.body.appendChild(m);const q=s=>m.querySelector(s);q('[data-x]').onclick=()=>closeModal(m);
- q('[data-go]').onclick=async()=>{const e=q('#pe'),n1=q('#p1').value;e.textContent='';if(n1.length<8||!/\d/.test(n1)||!/[a-zA-Z]/.test(n1)){e.textContent='Mật khẩu mới tối thiểu 8 ký tự, có cả chữ và số.';return}if(n1!==q('#p2').value){e.textContent='Hai lần nhập không khớp.';return}
+ q('[data-go]').onclick=async()=>{const e=q('#pe'),n1=q('#p1').value;e.textContent='';if(n1.length<8||!/\d/.test(n1)||!/[a-zA-Z]/.test(n1)){e.textContent='Mật khẩu mới tối thiểu 8 ký tự, có cả chữ và số.';return}if(n1===DEFAULT_PW){e.textContent='Không dùng lại mật khẩu ban đầu.';return}if(n1!==q('#p2').value){e.textContent='Hai lần nhập không khớp.';return}
   try{const u=auth.currentUser;await FB.reauthenticateWithCredential(u,FB.EmailAuthProvider.credential(u.email,q('#p0').value));await FB.updatePassword(u,n1);closeModal(m);toast('Đã đổi mật khẩu đăng nhập')}catch(x){e.textContent=errVN(x).replace('Tên đăng nhập hoặc mật khẩu','Mật khẩu hiện tại')}}}
 
 /* ---------- chìa khóa: mở, khóa, đổi cụm mật khẩu ---------- */
@@ -483,7 +694,7 @@ function keyModal(){const h=holder();if(!S.pub[h]){tab=TABS[user.role][0][0];ren
  m.innerHTML=`<div class="box" role="dialog" aria-label="Chìa khóa"><div class="row"><h2 class="grow">${op?'Số tiền đã mở khóa':'Mở khóa số tiền'}</h2><button class="btn sm" data-x>Đóng</button></div>
  ${op?`<p class="small mut">Chìa khóa chỉ nằm trong bộ nhớ trình duyệt; tự khóa sau ${IDLE_MINUTES} phút không thao tác hoặc khi đăng xuất. Không gửi lên máy chủ.</p><button class="btn" data-lock>Khóa lại ngay</button>`:
  `<label for="kp" style="margin-top:10px">Cụm mật khẩu của ${esc(holderName(h))}</label><input type="password" id="kp" autocomplete="off"><div class="err" id="ke"></div><button class="btn pri" style="margin-top:10px" data-un>Mở khóa</button>`}
- <hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><h3>Đổi cụm mật khẩu</h3><p class="small mut">Dữ liệu cũ không bị ảnh hưởng. Tối thiểu 16 ký tự, gõ không dấu. Nhớ thay phong bì dự phòng.${user.role==='kho'?' Báo cán bộ còn lại của kho cụm mới.':''}</p>
+ <hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><h3>Đổi cụm mật khẩu</h3><p class="small mut">Dữ liệu cũ không bị ảnh hưởng. Tối thiểu 12 ký tự, gõ không dấu. Nhớ thay phong bì dự phòng.</p>
  <div class="grid"><div><label for="o1">Cụm hiện tại</label><input type="password" id="o1" autocomplete="off"></div><div><label for="n1">Cụm mới</label><input type="password" id="n1" autocomplete="new-password"><div class="meter"><i id="mt"></i></div></div><div><label for="n2">Nhập lại cụm mới</label><input type="password" id="n2" autocomplete="new-password"></div></div>
  <div class="err" id="ce"></div><button class="btn" style="margin-top:10px" data-ch>Đổi cụm mật khẩu</button></div>`;
  document.body.appendChild(m);const close=()=>closeModal(m);m.querySelector('[data-x]').onclick=close;m.onclick=e=>{if(e.target===m)close()};const q=s=>m.querySelector(s);
