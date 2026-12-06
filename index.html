@@ -96,6 +96,10 @@ const FIREBASE_CONFIG = {
 };
 const DEFAULT_PW = 'Abc12345';            // mật khẩu ban đầu của mọi tài khoản mới; người dùng bắt buộc đổi ở lần đăng nhập đầu
 const LOGIN_DOMAIN = 'dkgd-kv9.local';   // tên đăng nhập "qtdnd.tanan" -> qtdnd.tanan@dkgd-kv9.local
+const MAX_FAILS = 3;                     // nhập sai 3 lần trong 15 phút thì tạm khóa
+const FAIL_WINDOW = 15*60000;             // khoảng thời gian đếm số lần sai
+const TEMP_LOCK = 15*60000;               // thời gian tạm khóa, hết giờ tự mở
+const PERM_AFTER = 2;                     // bị tạm khóa lần thứ 2 trong cùng ngày thì khóa hẳn
 const IDLE_MINUTES = 30;                 // không thao tác 30 phút thì tự khóa số tiền
 const FB_VERSION = '10.12.2';
 
@@ -172,7 +176,18 @@ function listen(){unsubs.forEach(u=>u());unsubs=[];
  if(user.role!=='unit')on(byKho('reports'),s=>{S.reps=s.docs.map(d=>({id:d.id,...d.data()}));soft()});
  if(user.role==='tp'||user.role==='pt')on(user.role==='pt'?FB.query(COL('lates'),FB.where('kho','==',user.kho)):COL('lates'),s=>{S.lates=s.docs.map(d=>({id:d.id,...d.data()}));soft()});
  if(user.role==='unit')on(D('unlocks',user.unit),s=>{S.unlock=s.exists()?s.data():null;if(tab==='new'&&$('#lockb')){updateLockBanner();checkDate()}else soft()});
- if(user.role==='tp')on(COL('users'),s=>{S.users=s.docs.map(d=>({id:d.id,...d.data()}));soft()})}
+ if(user.role==='tp')on(COL('users'),s=>{S.users=s.docs.map(d=>({id:d.id,...d.data()}));soft();syncLogins()});
+ if(user.role==='tp'||user.role==='pt'){on(COL('lockLogs'),s=>{S.lockLogs=s.docs.map(d=>({id:d.id,...d.data()}));soft()});on(COL('loginFails'),s=>{S.fails={};s.docs.forEach(d=>S.fails[d.id]=d.data());soft()});on(user.role==='pt'?FB.query(COL('logins'),FB.where('kho','==',user.kho)):COL('logins'),s=>{S.logins={};s.docs.forEach(d=>S.logins[d.id]=d.data());soft();if(user?.role==='tp')syncLogins()})}}
+// Danh mục tên đăng nhập → kho, để phụ trách kho mở khóa đúng người thuộc địa bàn mình
+let syncBusy=false;async function syncLogins(){if(user?.role!=='tp'||syncBusy||!S.logins||!S.users)return;const w=FB.writeBatch(db);let n=0;
+ S.users.forEach(u=>{if(!u.login)return;const kho=u.role==='unit'?(S.units.find(x=>x.id===u.unit)?.kho||''):(u.kho||'');const cur=S.logins[u.login];if(!cur||cur.uid!==u.id||cur.kho!==kho||cur.name!==u.name||cur.role!==u.role){w.set(D('logins',u.login),{uid:u.id,kho,name:u.name||'',role:u.role});n++}});
+ if(n){syncBusy=true;try{await w.commit()}catch(e){}syncBusy=false}}
+const vnDay=ms=>Math.floor((ms+7*3600e3)/86400000);
+function lockOf(d,now=Date.now()){if(!d)return null;if(d.perm||(d.count||0)>=MAX_FAILS&&!('first' in d))return{perm:true};if((d.lockUntil||0)>now)return{until:d.lockUntil};return null}
+const hmOf=ms=>new Date(ms).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
+const isLockedLogin=l=>!!lockOf(S.fails?.[l]);
+const lockPill=l=>{const k=lockOf(S.fails?.[l]);return!k?'':k.perm?'<span class="pill p-bad">Khóa hẳn (bị tạm khóa 2 lần trong ngày)</span>':`<span class="pill p-warn">Tạm khóa đến ${hmOf(k.until)}</span>`};
+async function unlockLogin(l){try{await FB.setDoc(D('loginFails',l),{count:0,first:0,lockUntil:0,locksToday:0,lockDay:0,perm:false,at:nowIso(),by:user.name||user.email});toast('Đã mở khóa đăng nhập cho '+l)}catch(e){toast(errVN(e))}}
 let touched=false;
 const editing=()=>{const ae=document.activeElement;return!!(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&ae.closest('#main'))};
 let working=false,acctResults=null;
@@ -207,16 +222,32 @@ function renderConfig(err){$('#app').innerHTML=BAND('Cấu hình máy chủ')+`<
 function renderLogin(err){$('#app').innerHTML=BAND('NHNN Khu vực 9 · Phòng Tiền tệ – Kho quỹ')+`<div class="login"><div class="card"><h2>Đăng nhập</h2>
  <form id="lf" style="margin-top:10px"><label for="un">Tên đăng nhập</label><input id="un" autocomplete="username" autocapitalize="none" required>
  <label for="pw" style="margin-top:10px">Mật khẩu</label><input id="pw" type="password" autocomplete="current-password" required>
- <div class="err" id="le">${esc(err||'')}</div><button class="btn pri" style="margin-top:12px;width:100%">Đăng nhập</button></form>
+ <div class="err" id="le">${err||''}</div><button class="btn pri" style="margin-top:12px;width:100%">Đăng nhập</button></form>
  <p class="demo">Tài khoản do Phòng Tiền tệ – Kho quỹ cấp. Quên mật khẩu, vui lòng liên hệ trưởng phòng để được cấp lại.${FIREBASE_CONFIG?'':' <button class="btn sm" id="rc">Cấu hình máy chủ</button>'}</p></div></div>`;
  $('#lf').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;b.textContent='Đang đăng nhập…';
-  try{await FB.signInWithEmailAndPassword(auth,toEmail($('#un').value),$('#pw').value)}catch(x){$('#le').textContent=errVN(x);b.disabled=false;b.textContent='Đăng nhập'}};
+  const L=loginId($('#un').value);const done=t=>{$('#le').innerHTML=t;b.disabled=false;b.textContent='Đăng nhập'};
+  try{const f=await FB.getDoc(D('loginFails',L));const k=lockOf(f.exists()?f.data():null);if(k){done(k.perm?LOCKED_MSG:TEMP_MSG(k.until));return}}catch(e){}
+  try{await FB.signInWithEmailAndPassword(auth,toEmail($('#un').value),$('#pw').value)}catch(x){const c=x?.code||'';
+   if(c.includes('invalid-credential')||c.includes('wrong-password')||c.includes('user-not-found')){let r=null;try{r=await bumpFail(L)}catch(e){}
+    done(!r?esc(errVN(x)):r.perm?LOCKED_MSG:r.until?TEMP_MSG(r.until):`Tên đăng nhập hoặc mật khẩu không đúng. <b>Còn ${r.left} lần thử</b>; nhập sai ${MAX_FAILS} lần trong 15 phút, tài khoản sẽ bị tạm khóa 15 phút.`)}else done(esc(errVN(x)))}};
  if($('#rc'))$('#rc').onclick=()=>renderConfig()}
+const loginId=v=>{v=String(v).trim().toLowerCase();return v.endsWith('@'+LOGIN_DOMAIN)?v.slice(0,-(LOGIN_DOMAIN.length+1)):v};
+const LOCKED_MSG=`<b>Tài khoản đã bị khóa</b> do bị tạm khóa ${PERM_AFTER} lần trong ngày vì nhập sai mật khẩu. Vui lòng liên hệ phụ trách kho địa bàn hoặc trưởng phòng Tiền tệ – Kho quỹ để được mở khóa.`;
+const TEMP_MSG=u=>`<b>Tài khoản đang tạm khóa đến ${hmOf(u)}</b> do nhập sai mật khẩu ${MAX_FAILS} lần. Hết thời gian này, tài khoản tự mở. Lưu ý: nếu bị tạm khóa thêm lần nữa trong ngày, tài khoản sẽ bị khóa hẳn và phải liên hệ phụ trách kho địa bàn để mở.`;
+async function bumpFail(L){return FB.runTransaction(db,async t=>{const r=D('loginFails',L);const d=await t.get(r);const o=d.exists()?d.data():{};const now=Date.now();
+ const k=lockOf(d.exists()?o:null,now);if(k)return k;
+ const oc=(o.first&&now-o.first<=FAIL_WINDOW)?(o.count||0):0;const base={lockUntil:o.lockUntil||0,locksToday:o.locksToday||0,lockDay:o.lockDay||0,perm:false,at:nowIso(),lastLockAt:o.lastLockAt||0};
+ if(oc+1<MAX_FAILS){t.set(r,{...base,count:oc+1,first:oc?o.first:now});return{left:MAX_FAILS-oc-1}}
+ const today=vnDay(now),lt=(o.lockDay===today?(o.locksToday||0):0)+1,perm=lt>=PERM_AFTER;
+ t.set(r,{count:0,first:0,lockUntil:perm?(o.lockUntil||0):now+TEMP_LOCK,locksToday:lt,lockDay:today,perm,at:nowIso(),lastLockAt:now});
+ t.set(FB.doc(COL('lockLogs')),{login:L,at:now,type:perm?'han':'tam'});return perm?{perm:true}:{until:now+TEMP_LOCK}})}
+let pendingLoginMsg='';
 async function onAuth(u){unsubs.forEach(x=>x());unsubs=[];user=null;unlocked={};plain.clear();
- if(!u){renderLogin();return}
+ if(!u){renderLogin(pendingLoginMsg);pendingLoginMsg='';return}
  msgScreen('Đang tải…','Đang kiểm tra quyền truy cập.');
  let p;try{const s=await FB.getDoc(D('users',u.uid));p=s.exists()?s.data():null}catch(e){p=null}
  if(!p||p.active!==true){msgScreen('Tài khoản chưa được cấp quyền',`Tài khoản <b>${esc(u.email)}</b> chưa được trưởng phòng gán vai trò hoặc đã bị khóa.`,'<button class="btn" id="lo">Đăng xuất</button>');$('#lo').onclick=()=>FB.signOut(auth);return}
+ const L=p.login||loginId(u.email);try{const f=await FB.getDoc(D('loginFails',L));const fd=f.exists()?f.data():null;const k=lockOf(fd);if(k){pendingLoginMsg=k.perm?LOCKED_MSG:TEMP_MSG(k.until);FB.signOut(auth);return}if(fd&&fd.count>0)FB.updateDoc(D('loginFails',L),{count:0,first:0,at:nowIso()}).catch(()=>{})}catch(e){}
  user={uid:u.uid,email:u.email,...p};if(!TABS[user.role]){msgScreen('Vai trò không còn sử dụng',`Tài khoản <b>${esc(u.email)}</b> mang vai trò cũ. Vui lòng liên hệ trưởng phòng để được cấp lại.`,'<button class="btn" id="lo">Đăng xuất</button>');$('#lo').onclick=()=>FB.signOut(auth);user=null;return}tab=TABS[user.role][0][0];draft=null;
  if(user.mustChange){renderForcePw();return}
  if(user.role==='tp'){const k=await FB.getDocs(COL('khos')).catch(()=>null);if(k&&k.empty){renderInit();return}}
@@ -239,17 +270,34 @@ function renderInit(){msgScreen('Khởi tạo hệ thống','Lần đầu sử d
  $('#ini').onclick=async()=>{try{const b=FB.writeBatch(db);[1,2,3,4].forEach(i=>b.set(D('khos','K'+i),{name:'Kho tiền số '+i}));b.set(D('settings','main'),{});await b.commit();listen();renderApp();toast('Đã khởi tạo 4 kho')}catch(e){toast(errVN(e))}}}
 
 /* ---------- khung ứng dụng ---------- */
-const TABS={unit:[['new','Đăng ký mới'],['mine','Đăng ký của đơn vị']],kho:[['queue','Chờ xử lý'],['cal','Lịch giao nhận'],['all','Tất cả đăng ký']],cth:[['all','Đăng ký – cân đối'],['rep','Báo cáo'],['cal','Lịch giao nhận']],pt:[['ov','Tổng quan'],['queue','Chờ xử lý'],['all','Tất cả đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận']],tp:[['ov','Tổng quan'],['all','Đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận'],['set','Cài đặt'],['acct','Tài khoản']]};
+const TABS={unit:[['new','Đăng ký mới'],['mine','Đăng ký của đơn vị']],kho:[['queue','Chờ xử lý'],['cal','Lịch giao nhận'],['all','Tất cả đăng ký']],cth:[['all','Đăng ký – cân đối'],['rep','Báo cáo'],['cal','Lịch giao nhận']],pt:[['ov','Tổng quan'],['queue','Chờ xử lý'],['all','Tất cả đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận'],['lock','Tài khoản bị khóa']],tp:[['ov','Tổng quan'],['all','Đăng ký'],['rep','Báo cáo'],['late','Đăng ký trễ'],['cal','Lịch giao nhận'],['set','Cài đặt'],['acct','Tài khoản']]};
 function renderApp(){pending=false;const h=holder(),op=!!unlocked[h];
  const sub=esc(user.name||user.email)+(isStaff()?' · '+esc(ROLES[user.role])+' · '+esc(khoName(user.kho)):user.role==='unit'?' · '+esc(unitName(user.unit)):'');
  $('#app').innerHTML=`<div class="band"><div class="hd">${SEAL}<div class="t"><h1>Cổng đăng ký giao dịch tiền mặt</h1><small>${sub}</small></div>
  <button class="btn onband" id="keyb">${LOCK(op)} ${!S.pub[h]?'Chưa có chìa khóa':op?'Đã mở khóa số tiền':'Số tiền đang khóa'}</button><button class="btn onband" id="pwb">Đổi mật khẩu</button><button class="btn onband" id="out">Đăng xuất</button></div></div>
- <nav class="tabs">${TABS[user.role].map(([k,t])=>`<button data-tab="${k}" aria-current="${k===tab}">${t}${k==='queue'||(k==='all'&&user.role==='tp')?cnt():k==='rep'&&user.role!=='cth'?repCnt():''}</button>`).join('')}</nav><main class="wrap" id="main"></main>`;
+ <nav class="tabs">${TABS[user.role].map(([k,t])=>`<button data-tab="${k}" aria-current="${k===tab}">${t}${k==='queue'||(k==='all'&&user.role==='tp')?cnt():k==='rep'&&user.role!=='cth'?repCnt():k==='lock'||(k==='acct'&&user.role==='tp')?lockCnt():''}</button>`).join('')}</nav><main class="wrap" id="main"></main>`;
  $('#out').onclick=()=>{unlocked={};plain.clear();FB.signOut(auth)};
  $('#keyb').onclick=keyModal;$('#pwb').onclick=pwModal;
  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;renderApp()});
  if(!S.pub[h]&&tab!=='acct'&&tab!=='set'){$('#main').innerHTML=initKeyCard();bindInitKey();if(user.role!=='unit')return}
- ({new:vNew,mine:()=>vList(r=>true),queue:()=>vList(r=>r.status==='cho',true),all:()=>vList(r=>true),cal:vCal,ov:vOv,set:vSet,acct:vAcct,rep:vRep,late:vLate})[tab]()}
+ ({new:vNew,mine:()=>vList(r=>true),queue:()=>vList(r=>r.status==='cho',true),all:()=>vList(r=>true),cal:vCal,ov:vOv,set:vSet,acct:vAcct,rep:vRep,late:vLate,lock:vLock})[tab]()}
+function vLock(){const L=Object.entries(S.logins||{}).filter(([l,v])=>v.kho===user.kho).sort((a,b)=>a[0].localeCompare(b[0]));const lk=L.filter(([l])=>isLockedLogin(l));
+ const trying=L.filter(([l])=>{const f=S.fails?.[l];return f&&!isLockedLogin(l)&&f.count>0&&f.first&&Date.now()-f.first<=FAIL_WINDOW});
+ $('#main').insertAdjacentHTML('beforeend',`<div class="card"><h2>Tài khoản bị khóa đăng nhập</h2><p class="small mut">Tài khoản thuộc ${esc(khoName(user.kho))}. Nhập sai ${MAX_FAILS} lần trong 15 phút: tạm khóa 15 phút, tự mở. Bị tạm khóa ${PERM_AFTER} lần trong ngày: khóa hẳn. Xác minh với người dùng (gọi điện) trước khi mở khóa.</p>
+ ${lk.length?lk.map(([l,v])=>`<div class="row" style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px"><span class="grow"><b>${esc(l)}</b> · ${esc(v.name)} · ${esc(ROLES[v.role]||'')}<br>${lockPill(l)}</span><button class="btn sm pri" data-unl="${esc(l)}">Mở khóa đăng nhập</button></div>`).join(''):'<p class="mut">Không có tài khoản nào bị khóa.</p>'}
+ ${trying.length?`<p class="small" style="margin-top:12px">Đang nhập sai (chưa bị khóa): ${trying.map(([l])=>`${esc(l)} (${S.fails[l].count} lần)`).join('; ')}</p>`:''}</div>${lockHistory(user.kho)}`);
+ document.querySelectorAll('[data-unl]').forEach(b=>b.onclick=()=>unlockLogin(b.dataset.unl));bindLockHistory()}
+let lockMonth='';const msMonth=ms=>new Date(ms+7*3600e3).toISOString().slice(0,7);
+function lockHistory(kho){const inScope=l=>!kho||(S.logins?.[l]?.kho===kho);const all=(S.lockLogs||[]).filter(x=>inScope(x.login)).sort((a,b)=>b.at-a.at);
+ const months=[...new Set([msMonth(Date.now()),...all.map(x=>msMonth(x.at))])].sort().reverse();if(!lockMonth)lockMonth=months[0];const ml=all.filter(x=>msMonth(x.at)===lockMonth);
+ const cnt={};ml.forEach(x=>cnt[x.login]=(cnt[x.login]||0)+1);const nm=l=>S.logins?.[l]?.name||'';
+ return`<div class="card"><div class="row"><h2 class="grow">Lịch sử khóa đăng nhập</h2><div><select id="lkm" aria-label="Tháng">${months.map(x=>`<option value="${x}" ${x===lockMonth?'selected':''}>Tháng ${x.slice(5)}/${x.slice(0,4)}</option>`).join('')}</select></div></div>
+ ${Object.keys(cnt).length?`<p class="small" style="margin-top:8px"><b>Số lần bị khóa theo tài khoản:</b> ${Object.entries(cnt).sort((a,b)=>b[1]-a[1]).map(([l,c])=>`${esc(l)}${nm(l)?' – '+esc(nm(l)):''} (${c}${c>=3?' – bất thường':''})`).join('; ')}</p>`:''}
+ ${ml.length?`<table class="stack" style="margin-top:8px"><thead><tr><th>Thời gian</th><th>Tên đăng nhập</th><th>Người dùng</th><th>Hình thức</th></tr></thead><tbody>${ml.map(x=>`<tr><td>${new Date(x.at).toLocaleString('vi-VN')}</td><td>${esc(x.login)}</td><td>${esc(nm(x.login)||'(không có tài khoản)')}</td><td>${x.type==='han'?'<span class="pill p-bad">Khóa hẳn</span>':'<span class="pill p-warn">Tạm khóa 15 phút</span>'}</td></tr>`).join('')}</tbody></table>
+ <div class="row" style="margin-top:10px"><button class="btn sm" id="lkcsv">Tải file CSV</button></div>`:'<p class="mut">Không có lần khóa nào trong tháng này.</p>'}</div>`}
+function bindLockHistory(){const m=$('#lkm');if(m)m.onchange=e=>{lockMonth=e.target.value;renderApp()};const c=$('#lkcsv');if(c)c.onclick=()=>{const kho=user.role==='pt'?user.kho:null;const ml=(S.lockLogs||[]).filter(x=>(!kho||S.logins?.[x.login]?.kho===kho)&&msMonth(x.at)===lockMonth).sort((a,b)=>b.at-a.at);const q=v=>`"${String(v??'').replace(/"/g,'""')}"`;
+ const rows=[['Thời gian','Tên đăng nhập','Người dùng','Hình thức'],...ml.map(x=>[new Date(x.at).toLocaleString('vi-VN'),x.login,S.logins?.[x.login]?.name||'',x.type==='han'?'Khóa hẳn':'Tạm khóa 15 phút'])];const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download=`lich-su-khoa-dang-nhap-${lockMonth}.csv`;a.click()}}
+function lockCnt(){const n=Object.entries(S.logins||{}).filter(([l,v])=>(user.role==='tp'||v.kho===user.kho)&&isLockedLogin(l)).length;return n?` (${n})`:''}
 function repCnt(){const n=(S.reps||[]).filter(r=>r.status==='cho_duyet'&&(user.role==='tp'||r.kho===user.kho)).length;return n?` (${n})`:''}
 function cnt(){const n=visible().filter(r=>r.status==='cho').length;return n?` (${n})`:''}
 function lockBox(){return`<div class="lock">${LOCK(false)}<div class="grow small">Số tiền được niêm phong. Nhập cụm mật khẩu của ${esc(holderName(holder()))} để xem.</div><button class="btn sm pri" data-unlock>Mở khóa</button></div>`}
@@ -635,7 +683,7 @@ function bindBulk(){let rows=[];
 function confirmBox(t,body,fn){const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" style="max-width:460px"><h2>${esc(t)}</h2><p class="mut">${esc(body)}</p><div class="row"><button class="btn bad" data-y>Đồng ý</button><button class="btn" data-n>Hủy</button></div></div>`;document.body.appendChild(m);m.querySelector('[data-n]').onclick=()=>closeModal(m);m.querySelector('[data-y]').onclick=async()=>{try{await fn()}catch(e){toast(errVN(e))}closeModal(m)}}
 
 /* ---------- tài khoản (trưởng phòng) ---------- */
-function vAcct(){$('#main').insertAdjacentHTML('beforeend',`<div class="card"><h2>Cấp tài khoản mới</h2><div class="grid" style="margin-top:8px">
+function vAcct(){const lk=S.users.filter(u=>isLockedLogin(u.login));$('#main').insertAdjacentHTML('beforeend',`${lk.length?`<div class="card" style="border-color:var(--bad);background:var(--badbg)"><h2>Tài khoản bị khóa đăng nhập (${lk.length})</h2><p class="small">Tạm khóa tự mở sau 15 phút; khóa hẳn phải mở thủ công. Xác minh với người dùng trước khi mở khóa.</p>${lk.map(u=>`<div class="row" style="margin-top:8px"><span class="grow"><b>${esc(u.login)}</b> · ${esc(u.name)} · ${esc(ROLES[u.role]||'')} ${lockPill(u.login)}</span><button class="btn sm pri" data-unl="${esc(u.login)}">Mở khóa đăng nhập</button></div>`).join('')}</div>`:''}${lockHistory(null)}<div class="card"><h2>Cấp tài khoản mới</h2><div class="grid" style="margin-top:8px">
  <div><label for="au1">Tên đăng nhập</label><input id="au1" autocapitalize="none" placeholder="vd: qtdnd.tanan"></div><div><label for="au2">Mật khẩu ban đầu</label><input id="au2" value="${DEFAULT_PW}" placeholder="Tối thiểu 8 ký tự"></div>
  <div><label for="au3">Họ tên hoặc tên hiển thị</label><input id="au3"></div><div><label for="au4">Vai trò</label><select id="au4">${Object.entries(ROLES).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div>
  <div id="au5w"><label for="au5">Đơn vị</label><select id="au5">${S.units.map(u=>`<option value="${esc(u.id)}">${u.code?esc(u.code)+' – ':''}${esc(u.name)}</option>`).join('')}</select></div>
@@ -645,21 +693,26 @@ function vAcct(){$('#main').insertAdjacentHTML('beforeend',`<div class="card"><h
  <textarea id="ba" rows="7" placeholder="48201001 ; NH TMCP Công Thương Việt Nam - CN Đà Nẵng"></textarea><div id="bap" style="margin-top:10px"></div>
  <div class="row" style="margin-top:10px"><button class="btn" id="bafill">Lấy các đơn vị chưa có tài khoản (theo mã báo cáo)</button><button class="btn" id="bav">Xem trước</button><button class="btn pri" id="bago" hidden>Tạo tài khoản</button></div><div id="bares" style="margin-top:12px"></div></div>
  <div class="card"><h2>Danh sách tài khoản</h2><table class="stack"><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Trạng thái</th><th></th></tr></thead><tbody>
- ${S.users.sort((a,b)=>(a.role+a.login).localeCompare(b.role+b.login)).map(u=>`<tr><td>${esc(u.login||u.email||u.id)}</td><td>${esc(u.name)}</td><td>${esc(ROLES[u.role]||u.role)}${u.role==='unit'?'<br><span class="small mut">'+esc(unitName(u.unit))+'</span>':KHOROLES.includes(u.role)?'<br><span class="small mut">'+esc(khoName(u.kho))+'</span>':''}</td><td>${u.active?'<span class="pill p-ok">Hoạt động</span>':'<span class="pill p-bad">Đã khóa</span>'}${u.active&&u.mustChange?'<br><span class="pill p-warn">Chưa đổi mật khẩu ban đầu</span>':''}</td><td>${u.id!==user.uid?`<button class="btn sm" data-tg="${esc(u.id)}">${u.active?'Khóa':'Mở khóa'}</button>`:''}</td></tr>`).join('')}</tbody></table>
- <p class="small mut">Khóa tài khoản để chặn truy cập ngay. Đổi mật khẩu đăng nhập: khóa tài khoản cũ và cấp tài khoản mới, hoặc đặt lại trong Firebase Console (Authentication).</p></div>`);
+ ${S.users.sort((a,b)=>(a.role+a.login).localeCompare(b.role+b.login)).map(u=>`<tr><td>${esc(u.login||u.email||u.id)}</td><td><input data-nm="${esc(u.id)}" value="${esc(u.name)}" aria-label="Họ tên của ${esc(u.login||'')}"></td><td>${esc(ROLES[u.role]||u.role)}${u.role==='unit'?'<br><span class="small mut">'+esc(unitName(u.unit))+'</span>':KHOROLES.includes(u.role)?'<br><span class="small mut">'+esc(khoName(u.kho))+'</span>':''}</td><td>${u.active?'<span class="pill p-ok">Hoạt động</span>':'<span class="pill p-bad">Đã khóa</span>'}${u.active&&u.mustChange?'<br><span class="pill p-warn">Chưa đổi mật khẩu ban đầu</span>':''}${isLockedLogin(u.login)?`<br>${lockPill(u.login)} <button class="btn sm pri" data-unl="${esc(u.login)}">Mở khóa đăng nhập</button>`:''}</td><td>${u.id!==user.uid?`<div class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn sm" data-tg="${esc(u.id)}">${u.active?'Khóa':'Mở khóa'}</button><button class="btn sm bad" data-del="${esc(u.id)}">Xóa</button></div>`:''}</td></tr>`).join('')}</tbody></table>
+ <p class="small mut">Sửa họ tên trực tiếp trong ô, bấm ra ngoài để lưu (lịch sử xử lý cũ vẫn giữ tên tại thời điểm đó). <b>Khóa</b>: tạm chặn truy cập, mở lại được. <b>Xóa</b>: gỡ hẳn tài khoản khỏi hệ thống (dùng cho tài khoản tạo nhầm, thử nghiệm hoặc người đã chuyển công tác). Đổi mật khẩu đăng nhập: khóa tài khoản cũ và cấp tài khoản mới, hoặc đặt lại trong Firebase Console (Authentication).</p></div>`);
  bindBulkAcct();
  $('#bafill').onclick=()=>{const has=new Set(S.users.filter(u=>u.role==='unit').map(u=>u.unit));const L=S.units.filter(u=>u.code&&!has.has(u.id));const miss=S.units.filter(u=>!u.code&&!has.has(u.id)).length;
   $('#ba').value=L.map(u=>`${u.code} ; ${u.name}`).join('\n');toast(`Đã lấy ${L.length} đơn vị${miss?`; ${miss} đơn vị chưa có mã báo cáo (gán mã trong Cài đặt)`:''}`);if(L.length)$('#bav').click()};
- let autoLogin=true;$('#au1').oninput=()=>autoLogin=!$('#au1').value;
- const fillUnit=()=>{if($('#au4').value!=='unit')return;const u=S.units.find(x=>x.id===$('#au5').value);if(u&&autoLogin){$('#au1').value=u.code||'';$('#au3').value=u.name}};
+ let autoLogin=true,autoName='';$('#au1').oninput=()=>autoLogin=!$('#au1').value;$('#au3').oninput=()=>autoName='';
+ const fillUnit=()=>{if($('#au4').value!=='unit'){if(autoName&&$('#au3').value===autoName){$('#au3').value=''}if(autoLogin&&autoName)$('#au1').value='';autoName='';return}const u=S.units.find(x=>x.id===$('#au5').value);if(u&&autoLogin){$('#au1').value=u.code||''}if(u&&(!$('#au3').value||$('#au3').value===autoName)){$('#au3').value=u.name;autoName=u.name}};
  const sw=()=>{const r=$('#au4').value;$('#au5w').hidden=r!=='unit';$('#au6w').hidden=!KHOROLES.includes(r);fillUnit()};$('#au4').onchange=sw;$('#au5').onchange=fillUnit;sw();
+ document.querySelectorAll('[data-unl]').forEach(b=>b.onclick=()=>unlockLogin(b.dataset.unl));bindLockHistory();
+ document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{const u=S.users.find(x=>x.id===b.dataset.del);if(!u)return;
+  confirmBox(`Xóa tài khoản ${u.login||''} – ${u.name||''}?`,`Tài khoản bị gỡ khỏi danh sách, mất toàn bộ quyền và chìa khóa; người này không đăng nhập được nữa. Lịch sử xử lý cũ vẫn giữ tên. Không hoàn tác được. Muốn cấp lại cho người này thì dùng tên đăng nhập khác (hoặc xóa hẳn tên cũ trong Firebase → Authentication).`,async()=>{
+   const w=FB.writeBatch(db);w.delete(D('users',u.id));if(u.login){w.delete(D('logins',u.login));if(S.fails?.[u.login])w.delete(D('loginFails',u.login))}if(S.pub[u.id]){w.delete(D('pubkeys',u.id));w.delete(D('privkeys',u.id))}await w.commit();toast('Đã xóa tài khoản '+(u.login||''))})});
+ document.querySelectorAll('[data-nm]').forEach(i=>i.onchange=()=>{const v=i.value.trim().replace(/\s+/g,' ');if(!v){toast('Họ tên không được để trống');return}const w=FB.writeBatch(db);w.update(D('users',i.dataset.nm),{name:v});if(S.pkm?.[i.dataset.nm]?.kho)w.update(D('pubkeys',i.dataset.nm),{name:v});w.commit().then(()=>toast('Đã đổi họ tên')).catch(e=>toast(errVN(e)))});
  document.querySelectorAll('[data-tg]').forEach(b=>b.onclick=()=>{const u=S.users.find(x=>x.id===b.dataset.tg);const w=FB.writeBatch(db);w.update(D('users',u.id),{active:!u.active});if(S.pkm?.[u.id])w.update(D('pubkeys',u.id),{disabled:u.active});w.commit().then(()=>toast(u.active?'Đã khóa tài khoản; đăng ký mới sẽ không niêm phong cho người này':'Đã mở khóa tài khoản')).catch(e=>toast(errVN(e)))});
  $('#aub').onclick=async()=>{const e=$('#aue');e.textContent='';const login=$('#au1').value.trim().toLowerCase(),pw=$('#au2').value,name=$('#au3').value.trim(),role=$('#au4').value;
   if(!/^[a-z0-9._-]{3,40}$/.test(login)){e.textContent='Tên đăng nhập 3–40 ký tự: chữ không dấu, số, dấu chấm, gạch ngang.';return}if(pw.length<8){e.textContent='Mật khẩu tối thiểu 8 ký tự.';return}if(!name){e.textContent='Nhập họ tên hoặc tên hiển thị.';return}
   if(role==='unit'&&!$('#au5').value){e.textContent='Hãy thêm đơn vị ở mục Cài đặt trước.';return}
   const b=$('#aub');b.disabled=true;b.textContent='Đang tạo…';
   try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(login),pw);const prof={login,name,role,active:true,mustChange:true,at:nowIso()};if(role==='unit')prof.unit=$('#au5').value;if(KHOROLES.includes(role))prof.kho=$('#au6').value;
-   await FB.setDoc(D('users',cr.user.uid),prof);await FB.signOut(secAuth);toast('Đã tạo tài khoản '+login);['#au1','#au3'].forEach(s=>$(s).value='');$('#au2').value=DEFAULT_PW;autoLogin=true;fillUnit()}catch(x){e.textContent=errVN(x)}b.disabled=false;b.textContent='Tạo tài khoản'}}
+   await FB.setDoc(D('users',cr.user.uid),prof);await FB.setDoc(D('logins',login),{uid:cr.user.uid,kho:role==='unit'?(S.units.find(x=>x.id===prof.unit)?.kho||''):(prof.kho||''),name,role}).catch(()=>{});await FB.signOut(secAuth);toast('Đã tạo tài khoản '+login);['#au1','#au3'].forEach(s=>$(s).value='');$('#au2').value=DEFAULT_PW;autoLogin=true;fillUnit()}catch(x){e.textContent=errVN(x)}b.disabled=false;b.textContent='Tạo tài khoản'}}
 
 function genPw(){const a='abcdefghijkmnpqrstuvwxyz',d='23456789',r=rnd(10);let p=[...r].map((x,i)=>i<7?a[x%a.length]:d[x%d.length]).join('');return p.slice(0,4)+'-'+p.slice(4)}
 function parseAcct(txt){const norm=x=>String(x).normalize('NFC').trim().toLowerCase().replace(/\s+/g,' ');const logins=new Set(S.users.map(u=>(u.login||'').toLowerCase()));const seen=new Set();
@@ -681,7 +734,7 @@ function bindBulkAcct(){let rows=[];$('#bares').innerHTML=resultsTable();bindRes
  $('#bago').onclick=async()=>{const add=rows.filter(r=>!r.err&&!r.skip);if(!add.length)return;working=true;const b=$('#bago');b.disabled=true;$('#bav').disabled=true;
   const res=acctResults&&!acctResults.done?acctResults:[];res.done=false;acctResults=res;
   for(let i=0;i<add.length;i++){const r=add[i];b.textContent=`Đang tạo ${i+1}/${add.length}…`;const pw=DEFAULT_PW;
-   try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(r.login),pw);await FB.setDoc(D('users',cr.user.uid),{login:r.login,name:r.uname,role:'unit',unit:r.unit,active:true,mustChange:true,at:nowIso()});await FB.signOut(secAuth);res.push({...r,pw})}
+   try{const cr=await FB.createUserWithEmailAndPassword(secAuth,toEmail(r.login),pw);await FB.setDoc(D('users',cr.user.uid),{login:r.login,name:r.uname,role:'unit',unit:r.unit,active:true,mustChange:true,at:nowIso()});await FB.setDoc(D('logins',r.login),{uid:cr.user.uid,kho:S.units.find(x=>x.id===r.unit)?.kho||'',name:r.uname,role:'unit'}).catch(()=>{});await FB.signOut(secAuth);res.push({...r,pw})}
    catch(e){const c=e?.code||'';if(c.includes('too-many-requests')||c.includes('quota')){res.stopped=`Firebase tạm giới hạn số tài khoản tạo liên tiếp; đã tạo ${res.filter(x=>x.pw).length}. Hãy tải file kết quả, chờ khoảng 1 giờ rồi dán lại toàn bộ danh sách: các tài khoản đã tạo sẽ tự được bỏ qua.`;break}res.push({...r,err:errVN(e)})}}
   res.done=true;working=false;$('#ba').value='';renderApp();toast(`Đã tạo ${res.filter(x=>x.pw).length} tài khoản. Hãy tải file kết quả ngay.`)}}
 function pwModal(){const m=document.createElement('div');m.className='modal';m.innerHTML=`<div class="box" style="max-width:520px" role="dialog" aria-label="Đổi mật khẩu đăng nhập"><div class="row"><h2 class="grow">Đổi mật khẩu đăng nhập</h2><button class="btn sm" data-x>Đóng</button></div>
