@@ -228,7 +228,10 @@ function renderForcePw(){$('#app').innerHTML=BAND(esc(user.name||user.email))+`<
  $('#flo').onclick=()=>FB.signOut(auth);
  $('#fgo').onclick=async()=>{const e=$('#fe'),n1=$('#f1').value;e.textContent='';if(n1.length<8||!/\d/.test(n1)||!/[a-zA-Z]/.test(n1)){e.textContent='Mật khẩu mới tối thiểu 8 ký tự, có cả chữ và số.';return}if(n1===DEFAULT_PW||n1===$('#f0').value){e.textContent='Mật khẩu mới phải khác mật khẩu ban đầu.';return}if(n1!==$('#f2').value){e.textContent='Hai lần nhập không khớp.';return}
   const b=$('#fgo');b.disabled=true;b.textContent='Đang đổi…';
-  try{const u=auth.currentUser;await FB.reauthenticateWithCredential(u,FB.EmailAuthProvider.credential(u.email,$('#f0').value));await FB.updatePassword(u,n1);await FB.updateDoc(D('users',u.uid),{mustChange:false});user.mustChange=false;toast('Đã đổi mật khẩu');
+  try{const u=auth.currentUser;let already=false;
+   try{await FB.reauthenticateWithCredential(u,FB.EmailAuthProvider.credential(u.email,$('#f0').value))}catch(x0){try{await FB.reauthenticateWithCredential(u,FB.EmailAuthProvider.credential(u.email,n1));already=true}catch(x1){throw x0}}
+   if(!already)await FB.updatePassword(u,n1);
+   try{await FB.updateDoc(D('users',u.uid),{mustChange:false})}catch(x2){if((x2?.code||'').includes('permission')){e.innerHTML='Mật khẩu đã được đổi thành mật khẩu mới, nhưng hệ thống chưa ghi nhận vì <b>quy tắc bảo mật trên Firebase chưa được cập nhật</b>. Vui lòng báo trưởng phòng dán file firestore.rules mới và bấm Publish, rồi đăng nhập lại bằng <b>mật khẩu mới</b>.';b.disabled=false;b.textContent='Đổi mật khẩu và tiếp tục';return}throw x2}user.mustChange=false;toast('Đã đổi mật khẩu');
    if(user.role==='tp'){const k=await FB.getDocs(COL('khos')).catch(()=>null);if(k&&k.empty){renderInit();return}}listen();renderApp()}catch(x){e.textContent=errVN(x).replace('Tên đăng nhập hoặc mật khẩu','Mật khẩu hiện tại');b.disabled=false;b.textContent='Đổi mật khẩu và tiếp tục'}}}
 
 /* ---------- khởi tạo hệ thống (trưởng phòng, lần đầu) ---------- */
