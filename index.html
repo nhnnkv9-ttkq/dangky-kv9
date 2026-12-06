@@ -111,7 +111,7 @@ const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const ITER=310000;
 const DENOMS=[500000,200000,100000,50000,20000,10000,5000,2000,1000,500,200];
 const POLY=new Set([500000,200000,100000,50000,20000,10000]);
-const TYPES={nop:['Nộp tiền mặt','Tiền đủ và không đủ tiêu chuẩn lưu thông'],rut:['Rút tiền mặt','Nhận tiền từ kho NHNN'],doi:['Đổi, cơ cấu mệnh giá','Đổi lấy mệnh giá nhỏ hoặc lớn'],kdtlt:['Nộp tiền KĐTCLT','Tiền không đủ tiêu chuẩn lưu thông']};
+const TYPES={nop:['Nộp tiền mặt','Tiền đủ và không đủ tiêu chuẩn lưu thông'],rut:['Rút tiền mặt','Nhận tiền từ kho NHNN'],doi:['Đổi, cơ cấu mệnh giá','Đổi lấy mệnh giá nhỏ hoặc lớn'],kdtlt:['Nộp tiền mặt (KĐTCLT)','Tiền không đủ tiêu chuẩn lưu thông']};
 const FORM_TYPES=['nop','rut','doi'];
 const STATUS={cho:['Chờ duyệt','warn'],xacnhan:['Đã xác nhận','ok'],dieuchinh:['Điều chỉnh lịch','info'],tuchoi:['Từ chối','bad'],hoanthanh:['Đã hoàn thành','mut'],huy:['Đơn vị đã hủy','mut']};
 const ROLES={unit:'Đơn vị (TCTD)',kho:'Công chức kho',cth:'Công chức tổng hợp kho',pt:'Phụ trách kho (địa bàn)',tp:'Trưởng phòng'};
@@ -222,9 +222,9 @@ function renderConfig(err){$('#app').innerHTML=BAND('Cấu hình máy chủ')+`<
 function renderLogin(err){$('#app').innerHTML=BAND('NHNN Khu vực 9 · Phòng Tiền tệ – Kho quỹ')+`<div class="login"><div class="card"><h2>Đăng nhập</h2>
  <form id="lf" style="margin-top:10px"><label for="un">Tên đăng nhập</label><input id="un" autocomplete="username" autocapitalize="none" required>
  <label for="pw" style="margin-top:10px">Mật khẩu</label><input id="pw" type="password" autocomplete="current-password" required>
- <div class="err" id="le">${err||''}</div><button class="btn pri" style="margin-top:12px;width:100%">Đăng nhập</button></form>
+ <div class="err" id="le">${err||''}</div><button class="btn pri" id="lsub" type="submit" style="margin-top:12px;width:100%">Đăng nhập</button></form>
  <p class="demo">Tài khoản do Phòng Tiền tệ – Kho quỹ cấp. Quên mật khẩu, vui lòng liên hệ trưởng phòng để được cấp lại.${FIREBASE_CONFIG?'':' <button class="btn sm" id="rc">Cấu hình máy chủ</button>'}</p></div></div>`;
- $('#lf').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;b.textContent='Đang đăng nhập…';
+ $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lsub');b.disabled=true;b.textContent='Đang đăng nhập…';
   const L=loginId($('#un').value);const done=t=>{$('#le').innerHTML=t;b.disabled=false;b.textContent='Đăng nhập'};
   try{const f=await FB.getDoc(D('loginFails',L));const k=lockOf(f.exists()?f.data():null);if(k){done(k.perm?LOCKED_MSG:TEMP_MSG(k.until));return}}catch(e){}
   try{await FB.signInWithEmailAndPassword(auth,toEmail($('#un').value),$('#pw').value)}catch(x){const c=x?.code||'';
@@ -392,11 +392,11 @@ async function submit(){const d=draft;let ok=checkDate();$('#en').textContent=''
 /* ---------- danh sách ---------- */
 const BULKABLE=['cho','dieuchinh','xacnhan'];
 function vList(pre,queue){const all=user.role==='tp';const bulk=user.role==='tp'||user.role==='kho'||user.role==='pt';
- const list=visible().filter(pre).filter(r=>(!flt.st||r.status===flt.st)&&(!flt.kho||r.kho===flt.kho)&&(!flt.ty||r.type===flt.ty)).sort((a,b)=>effDate(b).localeCompare(effDate(a))||b.created.localeCompare(a.created));
+ const list=visible().filter(pre).filter(r=>(!flt.st||r.status===flt.st)&&(!flt.kho||r.kho===flt.kho)&&(!flt.ty||r.type===flt.ty||(flt.ty==='nop'&&r.type==='kdtlt'))).sort((a,b)=>effDate(b).localeCompare(effDate(a))||b.created.localeCompare(a.created));
  const op=!!unlocked[holder()];
  $('#main').insertAdjacentHTML('beforeend',`${op||!S.pub[holder()]?'':`<div class="card">${lockBox()}</div>`}<div class="card"><div class="row" style="margin-bottom:10px">
  ${all?`<div class="grow"><label for="f2">Kho</label><select id="f2"><option value="">Cả 4 kho</option>${S.khos.map(k=>`<option value="${k.id}" ${flt.kho===k.id?'selected':''}>${esc(k.name)}</option>`).join('')}</select></div>`:''}
- <div class="grow"><label for="f3">Loại giao dịch</label><select id="f3"><option value="">Tất cả</option>${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${flt.ty===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>
+ <div class="grow"><label for="f3">Loại giao dịch</label><select id="f3"><option value="">Tất cả</option>${FORM_TYPES.map(k=>`<option value="${k}" ${flt.ty===k?'selected':''}>${TYPES[k][0]}</option>`).join('')}</select></div>
  ${queue?'':`<div class="grow"><label for="f1">Trạng thái</label><select id="f1"><option value="">Tất cả</option>${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${flt.st===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>`}</div>
  ${bulk&&list.some(r=>canAct(r)&&BULKABLE.includes(r.status))?`<div class="row" id="bbar" style="margin-bottom:10px;padding:10px;border-radius:10px;background:var(--accbg)"><span class="grow small" id="bcnt">Tích chọn các đăng ký để xử lý cùng lúc.</span><button class="btn sm pri" id="bok2" disabled>Xác nhận các mục đã chọn</button><button class="btn sm" id="bdone" disabled>Đã giao nhận xong</button></div>`:''}
  ${list.length?`<table class="stack"><thead><tr>${bulk?'<th><input type="checkbox" id="sa" aria-label="Chọn tất cả" style="width:20px;min-height:20px"></th>':''}<th>Mã</th><th>Đơn vị</th><th>Loại</th><th>Ngày, buổi</th>${all?'<th>Kho</th>':''}<th class="num">Số tiền</th><th>Trạng thái</th></tr></thead><tbody>
